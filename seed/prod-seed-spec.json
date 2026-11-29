@@ -1,5 +1,8 @@
 {
-  "paymentAccount": "Default Credit Card",
+  "paymentAccountRef": {
+    "value": "78",
+    "name": "Default Credit Card"
+  },
   "catchAllAccount": "Uncategorized Expense",
   "categoryToAccount": {
     "delivery": "Freight & Delivery",

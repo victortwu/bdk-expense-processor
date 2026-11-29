@@ -18,7 +18,8 @@ interface Ref {
   name: string
 }
 interface Spec {
-  paymentAccount: string
+  /** Explicit ref: GET /accounts lists only expense-type accounts, never the credit card that pays. */
+  paymentAccountRef: Ref
   catchAllAccount: string
   categoryToAccount: Record<string, string>
   matchThreshold: number
@@ -76,11 +77,12 @@ const main = async () => {
     return got
   }
 
-  const paymentAccountRef = track(
-    'defaults.paymentAccount',
-    spec.paymentAccount,
-    account(spec.paymentAccount),
-  )
+  const paymentAccountRef = spec.paymentAccountRef
+  rows.push({
+    what: 'defaults.paymentAccount (explicit id)',
+    wanted: paymentAccountRef.name,
+    got: paymentAccountRef,
+  })
   const catchAllAccountRef = track(
     'defaults.catchAll',
     spec.catchAllAccount,
