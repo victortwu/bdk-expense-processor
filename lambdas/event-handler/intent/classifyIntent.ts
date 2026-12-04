@@ -42,7 +42,11 @@ CRITICAL RULES:
 - referencedInvoiceNumbers = any invoice numbers this document refers to; [] if none or only one.
 - intentConfidence: "high" if signals are unambiguous, "medium" if plausible, "low" if guessing.
 - A document can simultaneously MENTION autopay enrollment yet still BE a bill if it states an open
-  balance/amount due for a specific invoice. Autopay mention alone does not make it a receipt.`
+  balance/amount due for a specific invoice. Autopay mention alone does not make it a receipt.
+- The text may contain the SAME document twice (for example an email body followed by its attached
+  copy, or a repeated page). Treat repeated content as ONE document: count each invoice number,
+  line and total once, and list an invoice number in referencedInvoiceNumbers only if it is a
+  DIFFERENT invoice from the one in invoiceNumber.`
 
 const buildPrompt = (documentProfile?: string): string => {
   if (!documentProfile) return INTENT_SYSTEM_PROMPT
