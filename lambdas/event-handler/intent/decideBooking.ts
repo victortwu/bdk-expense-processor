@@ -17,6 +17,13 @@ import { BookingOutcome, DecisionInput, IntentConfidence } from './types'
 const CONFIDENCE_RANK: Record<IntentConfidence, number> = { low: 0, medium: 1, high: 2 }
 const rank = (c: IntentConfidence): number => CONFIDENCE_RANK[c]
 
+/** Same invoice in different spellings ('INV-123', 'inv 123', '123') counts once. */
+const normalize = (n: string): string =>
+  n
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .replace(/^(INVOICE|INV|NO|NUM)(?=\d)/, '')
+
 export const decideBooking = (i: DecisionInput): BookingOutcome => {
   // 1) Low-confidence → review (fail-safe).
   if (rank(i.intentConfidence) < rank(i.confidenceFloor)) {
@@ -42,7 +49,7 @@ export const decideBooking = (i: DecisionInput): BookingOutcome => {
   //    Counted as DISTINCT numbers including the bill's own: a repeated number (the same document
   //    twice in one email) is one invoice, while own number A + reference B is two.
   const distinctInvoiceNumbers = new Set(
-    [i.invoiceNumber, ...i.referencedInvoiceNumbers].filter((n): n is string => !!n),
+    [i.invoiceNumber, ...i.referencedInvoiceNumbers].filter((n): n is string => !!n).map(normalize),
   )
   if (distinctInvoiceNumbers.size > 1) {
     return { action: 'needs_review', reason: 'multiple_invoice_references' }

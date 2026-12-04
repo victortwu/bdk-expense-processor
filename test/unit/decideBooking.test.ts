@@ -93,6 +93,13 @@ describe('decideBooking — safety guards', () => {
     expect(out).toEqual({ action: 'book', chargeKey: chargeKey('west-coast-pita', '3864339') })
   })
 
+  it('the same invoice in different spellings is ONE invoice → book', () => {
+    const out = decideBooking(
+      base({ invoiceNumber: '3864339', referencedInvoiceNumbers: ['INV-3864339', 'inv 3864339'] }),
+    )
+    expect(out.action).toBe('book')
+  })
+
   it('bill with no invoice number + fallback-key match → needs_review (not auto-skip)', () => {
     const out = decideBooking(
       base({

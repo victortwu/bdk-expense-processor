@@ -19,8 +19,6 @@ Category definitions:
 - "smallwares": kitchen tools, utensils, pans, sheet pans, tongs, spatulas, thermometers, cutting boards, receipt paper, register tape, equipment parts
 - "other": anything non-food that does not fit the above categories
 
-The text may contain the SAME receipt twice (for example an email body followed by its attached copy). Treat repeated content as ONE receipt: count each line item and each total once, never add the copies together.
-
 Do NOT include food, beverages, or cooking ingredients in nonFoodItems. Only non-food items.
 "Food" includes: any edible product, ingredient, bread, produce, meat, dairy, spices, sauces, oils, beverages, and items purchased for resale or use in food preparation. When in doubt, treat it as food.
 
@@ -36,11 +34,14 @@ Format:
   ]
 }`
 
+/** Appended to EVERY extraction prompt (default and per-rule custom ones). */
+const DUPLICATE_RECEIPT_NOTE = `If the WHOLE receipt appears twice in the text (for example an email body followed by its attached copy), treat it as ONE receipt: count each line item and each total once, never add the copies together. Do not merge distinct line items inside a single receipt.`
+
 export const extractLineItems = async (
   extractedText: string,
   customPrompt?: string,
 ): Promise<ExtractionResult> => {
-  const systemPrompt = customPrompt || DEFAULT_EXTRACTION_PROMPT
+  const systemPrompt = `${customPrompt || DEFAULT_EXTRACTION_PROMPT}\n\n${DUPLICATE_RECEIPT_NOTE}`
 
   const payload = {
     messages: [
