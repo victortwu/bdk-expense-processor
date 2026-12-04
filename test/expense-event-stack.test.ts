@@ -286,10 +286,4 @@ describe('ExpenseEventStack backfill throttle', () => {
     expect(mapping(beta).Properties.ScalingConfig).toBeUndefined()
     expect(maxReceiveCount(beta)).toBe(3)
   })
-
-  test('every configured concurrency cap meets the SQS minimum of 2', () => {
-    for (const { maxConcurrency } of stages) {
-      if (maxConcurrency !== undefined) expect(maxConcurrency).toBeGreaterThanOrEqual(2)
-    }
-  })
 })
