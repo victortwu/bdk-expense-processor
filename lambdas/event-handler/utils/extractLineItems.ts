@@ -34,11 +34,14 @@ Format:
   ]
 }`
 
+/** Appended to EVERY extraction prompt (default and per-rule custom ones). */
+const DUPLICATE_RECEIPT_NOTE = `If the WHOLE receipt appears twice in the text (for example an email body followed by its attached copy), treat it as ONE receipt: count each line item and each total once, never add the copies together. Do not merge distinct line items inside a single receipt.`
+
 export const extractLineItems = async (
   extractedText: string,
   customPrompt?: string,
 ): Promise<ExtractionResult> => {
-  const systemPrompt = customPrompt || DEFAULT_EXTRACTION_PROMPT
+  const systemPrompt = `${customPrompt || DEFAULT_EXTRACTION_PROMPT}\n\n${DUPLICATE_RECEIPT_NOTE}`
 
   const payload = {
     messages: [

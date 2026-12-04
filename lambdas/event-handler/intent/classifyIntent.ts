@@ -39,10 +39,13 @@ CRITICAL RULES:
 - When torn between "bill" and "receipt"/"reminder", choose the NON-bill label. Never over-book.
 - A document that references MULTIPLE invoice numbers, or confirms a payment, is NOT a single bill.
 - invoiceNumber = the vendor's own invoice/document number for THIS charge, if present; else null.
-- referencedInvoiceNumbers = any invoice numbers this document refers to; [] if none or only one.
+- referencedInvoiceNumbers = invoice numbers this document refers to OTHER than invoiceNumber itself; [] if none.
 - intentConfidence: "high" if signals are unambiguous, "medium" if plausible, "low" if guessing.
 - A document can simultaneously MENTION autopay enrollment yet still BE a bill if it states an open
-  balance/amount due for a specific invoice. Autopay mention alone does not make it a receipt.`
+  balance/amount due for a specific invoice. Autopay mention alone does not make it a receipt.
+- If the WHOLE document appears twice in the text (for example an email body followed by its
+  attached copy), treat it as ONE document: do not list its own invoice number again in
+  referencedInvoiceNumbers, and count each total once.`
 
 const buildPrompt = (documentProfile?: string): string => {
   if (!documentProfile) return INTENT_SYSTEM_PROMPT
