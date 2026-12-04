@@ -39,7 +39,12 @@ export const decideBooking = (i: DecisionInput): BookingOutcome => {
   // intent === 'bill' below.
   // 3) Multi-invoice guard (LLM-independent): a "bill" referencing many invoices
   //    is almost certainly a payment/statement → review, never book.
-  if (i.referencedInvoiceNumbers.length > 1) {
+  //    Counted as DISTINCT numbers including the bill's own: a repeated number (the same document
+  //    twice in one email) is one invoice, while own number A + reference B is two.
+  const distinctInvoiceNumbers = new Set(
+    [i.invoiceNumber, ...i.referencedInvoiceNumbers].filter((n): n is string => !!n),
+  )
+  if (distinctInvoiceNumbers.size > 1) {
     return { action: 'needs_review', reason: 'multiple_invoice_references' }
   }
 

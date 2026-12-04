@@ -78,6 +78,21 @@ describe('decideBooking — safety guards', () => {
     if (out.action === 'needs_review') expect(out.reason).toBe('multiple_invoice_references')
   })
 
+  it('bill whose own number A references a different number B → needs_review (2 invoices)', () => {
+    const out = decideBooking(
+      base({ invoiceNumber: '3864339', referencedInvoiceNumbers: ['3864090'] }),
+    )
+    expect(out.action).toBe('needs_review')
+    if (out.action === 'needs_review') expect(out.reason).toBe('multiple_invoice_references')
+  })
+
+  it('the same document twice (own number repeated in references) is ONE invoice → book', () => {
+    const out = decideBooking(
+      base({ invoiceNumber: '3864339', referencedInvoiceNumbers: ['3864339', '3864339'] }),
+    )
+    expect(out).toEqual({ action: 'book', chargeKey: chargeKey('west-coast-pita', '3864339') })
+  })
+
   it('bill with no invoice number + fallback-key match → needs_review (not auto-skip)', () => {
     const out = decideBooking(
       base({
