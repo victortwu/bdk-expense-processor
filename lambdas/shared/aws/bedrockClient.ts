@@ -3,9 +3,10 @@ import { BEDROCK_REGION } from '../config'
 
 /**
  * One Bedrock client for every call site. 4 attempts (SDK default is 3) absorb throttling bursts.
- * Budget: backoff sleeps <= 1+2+4 = 7s per call, two sequential calls per document, so the worst
- * case stays well inside the 60s EventHandler timeout. Anything still failing is retried by SQS
- * (maxReceiveCount) and lands in the DLQ, never as a mid-call Lambda timeout.
+ * Sleep budget: full-jitter backoff <= 0.5+1+2 = 3.5s per call (7s if SMITHY_NEW_RETRIES_2026 is
+ * enabled), two sequential calls per document, so sleeps stay well inside the 60s EventHandler
+ * timeout. A hung attempt is not bounded here (no requestTimeout); if the Lambda times out, SQS
+ * redelivers and maxReceiveCount eventually routes the message to the DLQ.
  */
 export const BEDROCK_MAX_ATTEMPTS = 4
 
