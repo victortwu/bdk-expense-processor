@@ -30,6 +30,7 @@ interface Spec {
     qboVendor?: string
     defaultAccount?: string
     documentProfile?: string
+    noInvoiceNumber?: boolean
   }[]
 }
 interface Account {
@@ -117,6 +118,7 @@ const main = async () => {
       autoSubmit: true,
       config: {},
       ...(r.documentProfile && { documentProfile: r.documentProfile }),
+      ...(r.noInvoiceNumber && { noInvoiceNumber: true }),
       ...(qboVendorRef && { qboVendorRef }),
       ...(defaultExpenseAccountRef && { defaultExpenseAccountRef }),
     }

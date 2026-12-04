@@ -42,7 +42,9 @@
       "vendorSlug": "centurylink",
       "ruleType": "amount_range",
       "defaultAccount": "Utilities Phone/Internet",
-      "qboVendor": "Century Link"
+      "qboVendor": "Century Link",
+      "documentProfile": "CenturyLink sends bill-ready notification emails (\"Your current bill is now available online. Total Amount Due: $X\"). They carry NO invoice number. The code at the bottom of the email (for example T321CLKREOBRE26) is a template footer reference that repeats on every email: it is NOT an invoice number. Always return invoiceNumber null for this sender. Each monthly bill-ready notification IS the bill: classify as \"bill\".",
+      "noInvoiceNumber": true
     },
     {
       "vendorSlug": "are-seattle",

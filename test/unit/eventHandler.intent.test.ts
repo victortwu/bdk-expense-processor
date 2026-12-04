@@ -115,7 +115,7 @@ const installFetchMock = () => {
 }
 
 /** Configure DynamoDB GetCommand routing. existingMarkerKey → return a marker. */
-const installDdbGets = (opts: { existingMarkerKey?: string } = {}) => {
+const installDdbGets = (opts: { existingMarkerKey?: string; rule?: typeof VENDOR_RULE } = {}) => {
   ddbMock.on(GetCommand).callsFake((input: { Key?: { pk?: string; sk?: string } }) => {
     const { pk, sk } = input.Key ?? {}
     if (sk === 'state') return {} // idempotency miss
@@ -124,7 +124,7 @@ const installDdbGets = (opts: { existingMarkerKey?: string } = {}) => {
         ? { Item: { pk, sk: 'marker', qboPurchaseId: 'EXISTING-9' } }
         : {}
     }
-    if (String(pk).startsWith('RULE#')) return { Item: VENDOR_RULE }
+    if (String(pk).startsWith('RULE#')) return { Item: opts.rule ?? VENDOR_RULE }
     return {} // CONFIG#defaults → fall back to defaults
   })
   ddbMock.on(PutCommand).resolves({})
@@ -198,6 +198,27 @@ describe('event-handler intent gate (Stage 2 + Stage 3)', () => {
     expect(getWrittenMarker()).toBeUndefined()
     const state = getWrittenState()
     expect(state?.status).toBe('skipped')
+  })
+
+  it('(e) rule.noInvoiceNumber ignores a model-returned footer code: books under the AMT key, not the shared INV key', async () => {
+    // arrange — an earlier bill already holds a marker under the (wrong) footer-code key
+    const footerKey = `CHARGE#${VENDOR_ID}#INV#T321CLKREOBRE26`
+    installDdbGets({
+      existingMarkerKey: footerKey,
+      rule: { ...VENDOR_RULE, noInvoiceNumber: true } as typeof VENDOR_RULE,
+    })
+    classifyIntentMock.mockResolvedValue(
+      makeIntent({ financialIntent: 'bill', invoiceNumber: 'T321CLKREOBRE26' }),
+    )
+
+    // act
+    await invoke(CANONICAL_DOCUMENT_PROCESSED_DETAIL)
+
+    // assert — not skipped as a duplicate; booked under the vendor+amount+date key
+    expect(purchaseWasPosted()).toBe(true)
+    expect(getWrittenState()?.status).toBe('submitted')
+    expect(getWrittenMarker()?.pk).toMatch(new RegExp(`^CHARGE#${VENDOR_ID}#AMT#`))
+    expect(getWrittenMarker()?.invoiceNumber).toBeUndefined()
   })
 
   it('(c) BILL whose primary charge key already has a marker → skip_duplicate, no submit', async () => {
