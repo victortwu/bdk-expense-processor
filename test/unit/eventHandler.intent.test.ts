@@ -115,11 +115,17 @@ const installFetchMock = () => {
 }
 
 /** Configure DynamoDB GetCommand routing. existingMarkerKey → return a marker. */
-const installDdbGets = (opts: { existingMarkerKey?: string; rule?: typeof VENDOR_RULE } = {}) => {
+const installDdbGets = (
+  opts: { existingMarkerKey?: string; reservedMarkerKey?: string; rule?: typeof VENDOR_RULE } = {},
+) => {
   ddbMock.on(GetCommand).callsFake((input: { Key?: { pk?: string; sk?: string } }) => {
     const { pk, sk } = input.Key ?? {}
     if (sk === 'state') return {} // idempotency miss
     if (sk === 'marker') {
+      // Another booking has only RESERVED this charge (no purchase id yet).
+      if (pk === opts.reservedMarkerKey) {
+        return { Item: { pk, sk: 'marker', reservedAt: new Date().toISOString() } }
+      }
       return pk === opts.existingMarkerKey
         ? { Item: { pk, sk: 'marker', qboPurchaseId: 'EXISTING-9' } }
         : {}
@@ -198,6 +204,18 @@ describe('event-handler intent gate (Stage 2 + Stage 3)', () => {
     expect(getWrittenMarker()).toBeUndefined()
     const state = getWrittenState()
     expect(state?.status).toBe('skipped')
+  })
+
+  it('(f) charge RESERVED by another in-flight booking → fails for SQS redelivery, not stranded as ready', async () => {
+    // arrange — two documents for one invoice (email body + PDF attachment) race; the other holds the reservation
+    installDdbGets({ reservedMarkerKey: `CHARGE#${VENDOR_ID}#INV#3864339` })
+    classifyIntentMock.mockResolvedValue(
+      makeIntent({ financialIntent: 'bill', invoiceNumber: '3864339' }),
+    )
+
+    // act + assert — the handler throws so the message is retried; nothing is booked
+    await expect(invoke(CANONICAL_DOCUMENT_PROCESSED_DETAIL)).rejects.toThrow(/in-flight booking/)
+    expect(purchaseWasPosted()).toBe(false)
   })
 
   it('(e) rule.noInvoiceNumber ignores a model-returned footer code: books under the AMT key, not the shared INV key', async () => {

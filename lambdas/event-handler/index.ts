@@ -514,17 +514,21 @@ const bookReady = async (p: BookReadyParams): Promise<void> => {
       return
     case 'duplicate':
       // Lost a race for the same charge: the winner records the booking, this copy is redundant.
+      if (!outcome.existingPurchaseId) {
+        // The winner has only RESERVED the charge (no purchase id yet). Leaving this copy `ready`
+        // would strand it unbooked and unalerted: fail so SQS redelivers, and the retry then sees
+        // the winner's final marker (skip_duplicate) or, if the winner failed, books it itself.
+        throw new Error('Charge reserved by another in-flight booking; retrying')
+      }
       logger.info('Booking skipped as duplicate', {
         existingPurchaseId: outcome.existingPurchaseId,
       })
-      if (outcome.existingPurchaseId) {
-        await repo.transition(documentId, {
-          from: [ExpenseStatus.Ready],
-          to: ExpenseStatus.Skipped,
-          unlessHumanOwned: true,
-          set: { failureReason: `Duplicate of QBO purchase ${outcome.existingPurchaseId}` },
-        })
-      }
+      await repo.transition(documentId, {
+        from: [ExpenseStatus.Ready],
+        to: ExpenseStatus.Skipped,
+        unlessHumanOwned: true,
+        set: { failureReason: `Duplicate of QBO purchase ${outcome.existingPurchaseId}` },
+      })
       return
     case 'conflict':
       // QBO holds a purchase but the DOC# write was refused (human hold / skip won the race).
