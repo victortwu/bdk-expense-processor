@@ -14,11 +14,10 @@
  * multi-invoice ⇒ not a single bill. Only the vendor `documentProfile` (intent
  * context) is injected — never booking-mechanics fields.
  */
-import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime'
-import { BEDROCK_MODEL_ID, BEDROCK_REGION } from '../constants'
+import { InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime'
+import { bedrockClient } from '../../shared/aws/bedrockClient'
+import { BEDROCK_MODEL_ID } from '../constants'
 import { FinancialIntent, IntentConfidence, IntentResult } from './types'
-
-const bedrockClient = new BedrockRuntimeClient({ region: BEDROCK_REGION })
 
 const INTENT_SYSTEM_PROMPT = `You classify the LIFECYCLE STAGE of a financial document for accrual bookkeeping.
 Return ONLY valid JSON (no markdown) with exactly these fields:

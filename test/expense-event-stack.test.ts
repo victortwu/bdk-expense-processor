@@ -260,3 +260,36 @@ describe('ExpenseEventStack autoProcess arming switch', () => {
     }
   })
 })
+
+describe('ExpenseEventStack backfill throttle', () => {
+  const templateFor = (stage: StageConfig) =>
+    Template.fromStack(new ExpenseEventStack(new cdk.App(), 'ThrottleStack', { stage }))
+
+  const mapping = (stage: StageConfig) =>
+    Object.values(templateFor(stage).findResources('AWS::Lambda::EventSourceMapping'))[0]
+
+  const maxReceiveCount = (stage: StageConfig): number | undefined => {
+    const main = Object.values(templateFor(stage).findResources('AWS::SQS::Queue')).find(
+      (q) => q.Properties.RedrivePolicy,
+    )
+    return main?.Properties.RedrivePolicy.maxReceiveCount
+  }
+
+  test('Prod caps handler concurrency and allows more receives before the DLQ', () => {
+    const prod = stageByName('Prod')
+    expect(mapping(prod).Properties.ScalingConfig).toEqual({ MaximumConcurrency: 3 })
+    expect(maxReceiveCount(prod)).toBe(6)
+  })
+
+  test('Beta is unchanged: no concurrency cap, 3 receives', () => {
+    const beta = stageByName('Beta')
+    expect(mapping(beta).Properties.ScalingConfig).toBeUndefined()
+    expect(maxReceiveCount(beta)).toBe(3)
+  })
+
+  test('every configured concurrency cap meets the SQS minimum of 2', () => {
+    for (const { maxConcurrency } of stages) {
+      if (maxConcurrency !== undefined) expect(maxConcurrency).toBeGreaterThanOrEqual(2)
+    }
+  })
+})

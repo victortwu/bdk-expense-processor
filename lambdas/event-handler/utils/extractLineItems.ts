@@ -1,8 +1,7 @@
-import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime'
-import { BEDROCK_MODEL_ID, BEDROCK_REGION } from '../constants'
+import { InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime'
+import { bedrockClient } from '../../shared/aws/bedrockClient'
+import { BEDROCK_MODEL_ID } from '../constants'
 import { ExtractionResult } from '../types'
-
-const bedrockClient = new BedrockRuntimeClient({ region: BEDROCK_REGION })
 
 const DEFAULT_EXTRACTION_PROMPT = `From this receipt/invoice, extract the following. Return valid JSON only, no markdown.
 
