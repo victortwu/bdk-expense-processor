@@ -24,7 +24,8 @@
       "vendorSlug": "liberty-mutual",
       "ruleType": "amount_range",
       "qboVendor": "Liberty Mutual Insurance",
-      "defaultAccount": "Insurance - Liability"
+      "defaultAccount": "Insurance - Liability",
+      "documentProfile": "Liberty Mutual bills this account by AUTOPAY and sends ONLY \"Reminder: Your payment will be withdrawn on <date>\" emails. There is never a separate invoice, statement or receipt. For this sender, the withdrawal reminder IS the billing event: classify it as \"bill\". Set invoiceNumber to \"LM-\" followed by the withdrawal/payment date as YYYY-MM-DD (for example \"LM-2026-12-23\"), so repeat reminders for the same withdrawal share one identity. A message that is NOT a payment-withdrawal reminder (marketing, policy changes, account notices, \"payment received/processed\" confirmations) must NOT be classified as bill."
     },
     {
       "vendorSlug": "city-of-seattle",

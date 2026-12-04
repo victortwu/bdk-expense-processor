@@ -24,7 +24,13 @@ interface Spec {
   categoryToAccount: Record<string, string>
   matchThreshold: number
   arithmeticTolerance: number
-  rules: { vendorSlug: string; ruleType: string; qboVendor?: string; defaultAccount?: string }[]
+  rules: {
+    vendorSlug: string
+    ruleType: string
+    qboVendor?: string
+    defaultAccount?: string
+    documentProfile?: string
+  }[]
 }
 interface Account {
   id: string
@@ -110,6 +116,7 @@ const main = async () => {
       ruleType: r.ruleType,
       autoSubmit: true,
       config: {},
+      ...(r.documentProfile && { documentProfile: r.documentProfile }),
       ...(qboVendorRef && { qboVendorRef }),
       ...(defaultExpenseAccountRef && { defaultExpenseAccountRef }),
     }
