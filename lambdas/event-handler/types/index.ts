@@ -42,6 +42,12 @@ export interface VendorRule {
    * mechanics. If absent, classifyIntent runs without vendor-specific notes.
    */
   documentProfile?: string
+  /**
+   * Deterministic override for senders whose documents carry NO invoice number (their emails have a
+   * repeating footer code the model may mistake for one). Forces the Stage-2 invoiceNumber and
+   * referencedInvoiceNumbers empty so dedup uses the vendor+amount+date key. Not prompt-dependent.
+   */
+  noInvoiceNumber?: boolean
 }
 
 export interface RuleConfig {

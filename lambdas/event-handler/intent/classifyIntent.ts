@@ -85,6 +85,32 @@ export const classifyIntent = async (
 const VALID_INTENTS: FinancialIntent[] = ['bill', 'reminder', 'receipt', 'statement', 'unknown']
 const VALID_CONFIDENCE: IntentConfidence[] = ['high', 'medium', 'low']
 
+/** Model answers that mean "no invoice number". Left in, they become a shared CHARGE# dedup key. */
+const NO_INVOICE_NUMBER = new Set([
+  '',
+  'null',
+  'undefined',
+  'none',
+  'unknown',
+  'n/a',
+  'n.a.',
+  'na',
+  '-',
+  'tbd',
+  'not provided',
+  'not available',
+  'not found',
+  'true',
+  'false',
+])
+
+const cleanInvoiceNumber = (value: unknown): string | undefined => {
+  if (value === null || value === undefined || typeof value === 'boolean') return undefined
+  if (typeof value === 'object') return undefined
+  const s = String(value).trim()
+  return NO_INVOICE_NUMBER.has(s.toLowerCase()) ? undefined : s
+}
+
 export const parseIntentResponse = (text: string): IntentResult => {
   const cleaned = text.replace(/```json\s*/g, '').replace(/```\s*/g, '').trim()
   try {
@@ -96,10 +122,9 @@ export const parseIntentResponse = (text: string): IntentResult => {
       ? (p.intentConfidence as IntentConfidence)
       : 'low'
     const refs = Array.isArray(p.referencedInvoiceNumbers)
-      ? p.referencedInvoiceNumbers.map(String).filter((s) => s && s !== 'null')
+      ? p.referencedInvoiceNumbers.map(cleanInvoiceNumber).filter((s): s is string => !!s)
       : []
-    const invoiceNumber =
-      p.invoiceNumber && String(p.invoiceNumber) !== 'null' ? String(p.invoiceNumber) : undefined
+    const invoiceNumber = cleanInvoiceNumber(p.invoiceNumber)
     return {
       financialIntent: intent,
       invoiceNumber,

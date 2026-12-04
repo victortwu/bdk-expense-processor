@@ -167,6 +167,7 @@ export const handler: SQSHandler = async (event) => {
           extractedText,
           vendorId: qboVendorRef.value,
           documentProfile: vendorRule?.documentProfile,
+          noInvoiceNumber: vendorRule?.noInvoiceNumber,
         })
 
         invoiceNumber = intent.invoiceNumber
@@ -286,6 +287,7 @@ interface IntentGateParams {
   extractedText: string
   vendorId: string
   documentProfile?: string
+  noInvoiceNumber?: boolean
 }
 
 /**
@@ -298,13 +300,13 @@ interface IntentGateParams {
 const runIntentGate = async (
   params: IntentGateParams,
 ): Promise<{ outcome: BookingOutcome; intent: IntentResult }> => {
-  const { detail, extractedText, vendorId, documentProfile } = params
+  const { detail, extractedText, vendorId, documentProfile, noInvoiceNumber } = params
   const amount = parseAmount(detail.amounts?.[0])
   const documentDate = detail.documentDate || ''
 
   // Stage 2 — advisory lifecycle classification. Guard missing text (fail safe:
   // empty text → unknown/low → Stage 3 routes to needs_review).
-  const intent: IntentResult = extractedText
+  const classified: IntentResult = extractedText
     ? await classifyIntent(extractedText, documentProfile)
     : {
         financialIntent: 'unknown',
@@ -312,6 +314,9 @@ const runIntentGate = async (
         intentConfidence: 'low',
         intentRationale: 'missing_extracted_text',
       }
+  const intent: IntentResult = noInvoiceNumber
+    ? { ...classified, invoiceNumber: undefined, referencedInvoiceNumbers: [] }
+    : classified
 
   // Dedup READS up front. Compute every candidate key, GetItem each, build a Map.
   const candidateKeys = new Set<string>()
