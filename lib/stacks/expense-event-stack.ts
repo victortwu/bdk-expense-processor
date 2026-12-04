@@ -106,7 +106,7 @@ export class ExpenseEventStack extends cdk.Stack {
       encryption: sqs.QueueEncryption.KMS,
       encryptionMasterKey: key,
       deadLetterQueue: {
-        maxReceiveCount: 3,
+        maxReceiveCount: stage.maxReceiveCount ?? 3,
         queue: dlq,
       },
     })
@@ -185,6 +185,7 @@ export class ExpenseEventStack extends cdk.Stack {
     eventHandlerLambda.addEventSource(
       new lambdaEventSources.SqsEventSource(queue, {
         batchSize: 1,
+        maxConcurrency: stage.maxConcurrency,
         // Omit when armed: CFN defaults to enabled, which keeps the Beta template byte-identical.
         enabled: stage.autoProcess ? undefined : false,
       }),

@@ -12,6 +12,13 @@ export interface StageConfig {
   autoProcess: boolean
   /** Main queue retention in days (max SQS_MAX_RETENTION_DAYS). Omit to keep the SQS default (4 days, Beta). */
   queueRetentionDays?: number
+  /**
+   * Max concurrent EventHandler invocations from the queue (SQS min 2). Omit for unlimited (Beta).
+   * Throttles bulk backfills so Bedrock and QBO rate limits are not hit.
+   */
+  maxConcurrency?: number
+  /** Receives before a message moves to the DLQ. Omit for 3 (Beta). */
+  maxReceiveCount?: number
 }
 
 export const stages: StageConfig[] = [
@@ -20,6 +27,8 @@ export const stages: StageConfig[] = [
     stageName: 'Prod',
     autoProcess: true,
     queueRetentionDays: SQS_MAX_RETENTION_DAYS,
+    maxConcurrency: 3,
+    maxReceiveCount: 6,
     env: { account: '639914975031', region: 'us-west-2' },
   },
 ]

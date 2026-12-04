@@ -1,7 +1,6 @@
-export { TABLE_NAME, QBO_SERVICE_URL } from '../../shared/config'
+export { TABLE_NAME, QBO_SERVICE_URL, BEDROCK_REGION } from '../../shared/config'
 
 export const BEDROCK_MODEL_ID = 'us.amazon.nova-lite-v1:0'
-export const BEDROCK_REGION = process.env.AWS_REGION || 'us-west-2'
 
 export const VENDOR_CACHE_TTL_HOURS = 24
 // QBO /vendors fetch resilience: absorb transient cold-start 5xx blips (Run 1 503)
