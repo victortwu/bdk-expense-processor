@@ -217,10 +217,10 @@ describe('ExpenseEventStack autoProcess arming switch', () => {
     else expect(mappings[0].Properties.Enabled).toBeUndefined()
   })
 
-  test('Prod config is disarmed', () => {
+  test('Prod config is armed (armed 2026-12-03; disarm = autoProcess false, see docs/auto-process-switch.md)', () => {
     const mappings = Object.values(mappingFor('Prod'))
     expect(mappings).toHaveLength(1)
-    expect(mappings[0].Properties.Enabled).toBe(false)
+    expect(mappings[0].Properties.Enabled).not.toBe(false)
   })
 
   test('Prod buffers events for 14 days; Beta keeps the SQS default', () => {

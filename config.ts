@@ -18,7 +18,7 @@ export const stages: StageConfig[] = [
   { stageName: 'Beta', autoProcess: true },
   {
     stageName: 'Prod',
-    autoProcess: false,
+    autoProcess: true,
     queueRetentionDays: SQS_MAX_RETENTION_DAYS,
     env: { account: '639914975031', region: 'us-west-2' },
   },

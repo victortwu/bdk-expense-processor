@@ -6,7 +6,7 @@
 | Stage | `autoProcess` | Effect |
 |-------|---------------|--------|
 | Beta  | `true`        | Events are consumed and booked automatically. |
-| Prod  | `false`       | Mapping deployed disabled. Nothing is auto-booked to QBO. |
+| Prod  | `true` (armed 2026-12-03) | Events are consumed and booked automatically. |
 
 All `aws` commands below target the Prod account: `--profile datamgmt-prod --region us-west-2`.
 
