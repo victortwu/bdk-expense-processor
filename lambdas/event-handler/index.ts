@@ -10,6 +10,7 @@ import { emitNotification } from './utils/emitNotification'
 import { DocumentProcessedDetail, RuleResult } from './types'
 import { classifyIntent } from './intent/classifyIntent'
 import { decideBooking } from './intent/decideBooking'
+import { hasNegativeTotal } from './intent/hasNegativeTotal'
 import { BookingOutcome, IntentResult } from './intent/types'
 import { bookExpense } from '../shared/booking/bookExpense'
 import { getBookingDeps } from '../shared/booking/bookingDeps'
@@ -301,7 +302,10 @@ const runIntentGate = async (
   params: IntentGateParams,
 ): Promise<{ outcome: BookingOutcome; intent: IntentResult }> => {
   const { detail, extractedText, vendorId, documentProfile, noInvoiceNumber } = params
-  const amount = parseAmount(detail.amounts?.[0])
+  // A printed negative Total (credit/return) wins over a positive stored amount: decideBooking
+  // then sends it to review (non_positive_amount).
+  const storedAmount = parseAmount(detail.amounts?.[0])
+  const amount = hasNegativeTotal(extractedText ?? '') ? -Math.abs(storedAmount) : storedAmount
   const documentDate = detail.documentDate || ''
 
   // Stage 2 — advisory lifecycle classification. Guard missing text (fail safe:

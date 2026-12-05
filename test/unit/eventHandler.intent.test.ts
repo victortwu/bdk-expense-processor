@@ -108,7 +108,12 @@ const installFetchMock = () => {
     }
     if (url.includes('/purchases')) {
       const body = { id: 'P-100', docNumber: 'DOC-100' }
-      return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      }
     }
     return { ok: true, status: 200, json: async () => ({}), text: async () => '{}' }
   }) as unknown as typeof fetch
@@ -273,5 +278,26 @@ describe('event-handler intent gate (Stage 2 + Stage 3)', () => {
     expect(getWrittenMarker()).toBeUndefined()
     const state = getWrittenState()
     expect(state?.status).toBe('needs_input')
+  })
+
+  it.each([
+    ['printed negative Total (credit) with a positive stored amount', '-$77.70', false],
+    ['printed positive Total (control)', '$77.70', true],
+  ])('(g) %s', async (_name, printed, books) => {
+    // arrange — the fixture's stored amount is positive; only the printed Total differs
+    installDdbGets()
+    s3Mock.on(GetObjectCommand).resolves({
+      Body: { transformToString: async () => `Register receipt\nTotal\n0\n${printed}` },
+    } as never)
+    classifyIntentMock.mockResolvedValue(
+      makeIntent({ financialIntent: 'bill', invoiceNumber: '3864339', intentConfidence: 'high' }),
+    )
+
+    // act
+    await invoke(CANONICAL_DOCUMENT_PROCESSED_DETAIL)
+
+    // assert — a credit goes to review and is never booked
+    expect(purchaseWasPosted()).toBe(books)
+    if (!books) expect(getWrittenState()?.status).toBe('needs_input')
   })
 })
