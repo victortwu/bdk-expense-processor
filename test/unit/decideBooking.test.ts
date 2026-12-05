@@ -100,6 +100,33 @@ describe('decideBooking — safety guards', () => {
     expect(out.action).toBe('book')
   })
 
+  it.each([-12.5, 0, -0, NaN])(
+    'bill with non-positive amount %s → needs_review, never book',
+    (amount) => {
+      const out = decideBooking(base({ amount }))
+      expect(out).toEqual({ action: 'needs_review', reason: 'non_positive_amount' })
+    },
+  )
+
+  it('non-positive amount does not change non-bill intents', () => {
+    expect(decideBooking(base({ intent: 'reminder', amount: -5 })).action).toBe('informational')
+    expect(decideBooking(base({ intent: 'statement', amount: 0 })).action).toBe('informational')
+  })
+
+  it('smallest positive amount still books', () => {
+    expect(decideBooking(base({ amount: 0.01 })).action).toBe('book')
+  })
+
+  it('non-positive amount wins over a dedup hit (a credit is never auto-skipped)', () => {
+    const out = decideBooking(base({ amount: -50, lookupCharge: () => ({ qboPurchaseId: '200' }) }))
+    expect(out).toEqual({ action: 'needs_review', reason: 'non_positive_amount' })
+  })
+
+  it('non-positive amount with no invoice number → needs_review', () => {
+    const out = decideBooking(base({ amount: -50, invoiceNumber: undefined }))
+    expect(out).toEqual({ action: 'needs_review', reason: 'non_positive_amount' })
+  })
+
   it('bill with no invoice number + fallback-key match → needs_review (not auto-skip)', () => {
     const out = decideBooking(
       base({
