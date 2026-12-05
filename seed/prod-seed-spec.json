@@ -18,7 +18,8 @@
     {
       "vendorSlug": "restaurant-depot",
       "ruleType": "catalog_reconcile",
-      "qboVendor": "Restaurant Depot"
+      "qboVendor": "Restaurant Depot",
+      "documentProfile": "Restaurant Depot documents are point-of-sale register receipts, and each one IS the invoice for that purchase. They end with a tender line (for example \"MC/VISA 7475\", \"DEBIT 7475\") and \"Balance $0.00\"; those lines only show how it was paid and must NOT make the document a \"receipt\". Classify a register receipt with a positive Total as \"bill\". Set invoiceNumber to the number printed after \"Invoice:\" in the header (for example \"15403\"). A document whose Total is negative (a return or credit memo) is NOT a bill: classify it as \"unknown\"."
     },
     {
       "vendorSlug": "liberty-mutual",
