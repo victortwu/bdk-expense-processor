@@ -1,6 +1,6 @@
 import { PutCommand } from '@aws-sdk/lib-dynamodb'
 import { ApiHandler, parseJsonBody, respond } from '../../shared/http/respond'
-import { ruleKey } from '../../shared/keys'
+import { hasRuleKey, ruleKey } from '../../shared/keys'
 import { QboRef } from '../../shared/qbo/types'
 import { VendorRule } from '../../event-handler/types'
 import { TABLE_NAME } from '../constants'
@@ -19,7 +19,7 @@ type PutRuleBody = Partial<
 export const putRule: ApiHandler = async (event, ddbClient) => {
   const vendorName = event.pathParameters?.vendorName
 
-  if (!vendorName) {
+  if (!vendorName || !hasRuleKey(vendorName)) {
     return respond(400, { message: 'vendorName path parameter is required' })
   }
 
