@@ -15,15 +15,26 @@ export const docKey = (documentId: string): TableKey => ({
   sk: 'state',
 })
 
-/** Rule keys are case/whitespace-insensitive — get, put and delete all go through here. */
-const normalizeVendorName = (vendorName: string): string => vendorName.toLowerCase().trim()
+/**
+ * Rule keys are slugs: lowercase, runs of whitespace/underscores/hyphens → one hyphen, edge
+ * hyphens stripped. 'Restaurant Depot' and 'restaurant-depot' share `RULE#restaurant-depot`.
+ * Other punctuation (`&`, `.`) is kept as-is. Get, put and delete all go through here.
+ */
+const vendorSlug = (vendorName: string): string =>
+  vendorName
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
 
 export const ruleKey = (vendorName: string): TableKey => ({
-  pk: `${RULE_PREFIX}${normalizeVendorName(vendorName)}`,
+  pk: `${RULE_PREFIX}${vendorSlug(vendorName)}`,
   sk: 'v0',
 })
 
-/** Inverse of `ruleKey`: rule items carry no vendorName attribute — the name IS the key. */
+/** A name made only of separators (e.g. '', '---', ' _ ') has no rule key. */
+export const hasRuleKey = (vendorName: string): boolean => vendorSlug(vendorName) !== ''
+
+/** The slug in the key; API-written items also store the display `vendorName` attribute. */
 export const vendorNameFromRuleKey = (pk: string): string => pk.slice(RULE_PREFIX.length)
 
 export const configDefaultsKey = (): TableKey => ({ pk: 'CONFIG#defaults', sk: 'v0' })
