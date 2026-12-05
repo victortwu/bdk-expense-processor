@@ -55,7 +55,11 @@ export const decideBooking = (i: DecisionInput): BookingOutcome => {
     return { action: 'needs_review', reason: 'multiple_invoice_references' }
   }
 
-  // 4) Charge identity + dedup.
+  // 4) Non-positive amount guard: a credit/return (negative Total) or zero is never auto-booked
+  //    as a purchase, whatever the vendor. `!(> 0)` also catches NaN (fail-safe: under-book).
+  if (!(i.amount > 0)) return { action: 'needs_review', reason: 'non_positive_amount' }
+
+  // 5) Charge identity + dedup.
   const usingFallback = !i.invoiceNumber
   const key = i.invoiceNumber
     ? chargeKey(i.vendorId, i.invoiceNumber)
