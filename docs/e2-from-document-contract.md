@@ -1,6 +1,7 @@
 # E2 contract: `POST /expenses/from-document/{documentId}`
 
 Ticket: bdk-data-management-frontend#13. Spec: `bdk-data-management-frontend/.kiro/specs/expense-editability/spec.md`.
+The machine-readable contract for every route, including this one, is [openapi.yaml](./openapi.yaml) (operation `createExpenseFromDocument`).
 Consumer: E4 (DocumentDetail "Book as expense", hook `useCreateExpenseFromDocument`).
 
 Open-or-create the expense (`DOC#{id}/state`) of any Parsely document, whatever its type. It never calls QBO and
@@ -24,7 +25,7 @@ All error bodies use the shared envelope `{ "message": string, ...extra }`.
 | 201 | No expense existed; one was created | `{ "created": true, "expense": ExpenseState }` |
 | 200 | An expense already existed (including a lost create race); returned untouched, never reset | `{ "created": false, "expense": ExpenseState }` |
 | 400 | `documentId` is not 1-128 chars of `[A-Za-z0-9_-]` | `{ "message": "A valid documentId path parameter is required" }` |
-| 403 | Token has no `custom:tenantId` and is not the Expense API's machine client | `{ "message": "Token has no tenant" }` |
+| 403 | Token has no `custom:tenantId` (machine tokens and access tokens included), or no `Authorization` header | `{ "message": "Token has no tenant or authorization" }` |
 | 404 | Parsely has no such document for the caller's tenant, or the document/expense belongs to another tenant | `{ "message": "Document not found: {id}", "error": "DOCUMENT_NOT_FOUND" }` |
 | 502 | Parsely unreachable, token failure, or non-2xx other than 404 | `{ "message": "Parsely is unavailable — try again shortly", "error": "PARSELY_UNAVAILABLE" }` |
 | 500 | Unexpected | `{ "message": "Internal server error" }` |

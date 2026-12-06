@@ -1,0 +1,1283 @@
+openapi: 3.1.0
+info:
+  title: BDK Expense Processor API
+  version: 0.1.0
+  description: |
+    HTTP API (API Gateway v2, one Lambda) that lists, books and administers expenses created from Parsely
+    documents, plus the per-vendor booking rules and QBO lookup lists. Source of truth: `lib/stacks/expense-api-stack.ts`
+    (routes, authorizer) and `lambdas/api` (handlers). `test/openapi.test.ts` fails when this file and the stack's routes differ.
+
+    ## Authentication
+    Every route sits behind the API Gateway JWT authorizer (Cognito issuer
+    `https://cognito-idp.us-west-2.amazonaws.com/{userPoolId}`). Accepted audiences/clients: the web user-pool client and the
+    machine client, so both a **user token** and a **machine (client-credentials) token** pass the authorizer on every route.
+    Send the Cognito **ID token** for user calls: it carries `custom:tenantId`, an access token does not.
+
+    Only `POST /expenses/from-document/{documentId}` reads the token's claims. It requires `custom:tenantId` (user ID token only);
+    a machine token or access token gets `403`. It also forwards the caller's `Authorization` header to Parsely.
+    No other handler reads the caller's identity or filters by tenant: expenses, rules, stats and QBO lists are table-wide.
+
+    ## Error envelope
+    Handler errors are `{ "message": string, ...extra }` (`Error` schema). Variants the frontend branches on are listed in
+    `components/schemas` (`AlreadyBookedConflict`, `StaleConflict`, `SkippedRequiresOverride`, `BookingInProgress`, `StateConflict`,
+    `QboAuthExpired`, `ValidationFailed`). Authorizer rejections (`401`) come from API Gateway and are `{ "message": "Unauthorized" }`.
+    Unknown routes are answered by API Gateway (`404 {"message":"Not Found"}`); the Lambda router's own 404 is
+    `{ "message": "Route not found: METHOD /path" }`. Unhandled exceptions are `500 { "message": "Internal server error" }`.
+    Malformed JSON bodies are `400 { "message": "Request body must be valid JSON" }`; a body that is not a JSON object is
+    `400 { "message": "Request body must be a JSON object" }`; an empty body is treated as `{}`.
+
+    ## Amounts
+    `amounts` and line `amount` accept dollar strings (`"$1,234.56"`) or numbers; unparseable values count as 0.
+  contact:
+    name: BDK
+servers:
+  - url: https://fj5zoqvqlh.execute-api.us-west-2.amazonaws.com
+    description: Prod
+  - url: https://4vg64q0cof.execute-api.us-west-2.amazonaws.com
+    description: Beta (stored in SSM `/Beta/datamgmt-expense-processor/api-url`)
+security:
+  - bearerAuth: []
+tags:
+  - name: Expenses
+  - name: Booking
+  - name: Rules
+  - name: QBO lookups
+  - name: Stats
+paths:
+  /expenses:
+    get:
+      tags: [Expenses]
+      operationId: listExpenses
+      summary: List expenses
+      description: |
+        With `status`: queries the `ByStatus` index (newest first, `ScanIndexForward=false`). Without `status`: scans the table
+        for `DOC#*/state` items. DynamoDB applies `limit` before the scan filter, so an unfiltered page can hold fewer than
+        `limit` items (even none) while `nextToken` is still present: keep paging until `nextToken` is absent.
+        Not tenant-scoped.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Exact status value; not validated (an unknown value returns an empty list).
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Page size, parsed with `parseInt`, default 50. Not validated or capped; a non-numeric value yields 500.
+          schema:
+            type: integer
+            default: 50
+        - name: nextToken
+          in: query
+          required: false
+          description: Opaque token from the previous page (base64 of the DynamoDB `LastEvaluatedKey`). An invalid token yields 500, not 400.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: A page of expenses.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, count]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Expense'
+                  count:
+                    type: integer
+                  nextToken:
+                    type: string
+                    description: Present only when more items may follow.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /expenses/{documentId}:
+    get:
+      tags: [Expenses]
+      operationId: getExpense
+      summary: Get one expense
+      parameters:
+        - $ref: '#/components/parameters/DocumentId'
+      responses:
+        '200':
+          description: The expense (`DOC#{documentId}/state`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Expense'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: No expense for this document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: 'Expense not found: 01J...'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /expenses/submit:
+    post:
+      tags: [Booking]
+      operationId: submitExpenses
+      summary: Bulk-submit ready expenses to QBO
+      description: |
+        Books each listed expense whose status is `ready` from its stored `qboPayload`. Per-document failures never abort the
+        batch; the response is always 200 when the body is valid, with a per-document result. Items are processed sequentially.
+        Failure strings (`error`): `Expense not found`, `Cannot submit expense with status: {status}`, `No QBO payload available`,
+        the booking failure message, or the thrown error's message.
+        Booking failure messages: the QBO error text; `Expense already submitted to QBO — set override to rebook`;
+        `This expense was skipped — set override to book it anyway`; `Looks already booked as purchase {id}`;
+        `This charge is already being booked — try again shortly`; `Booked in QBO as purchase {id}, but the expense changed meanwhile — reload to see its current state`.
+      requestBody:
+        $ref: '#/components/requestBodies/DocumentIds'
+      responses:
+        '200':
+          $ref: '#/components/responses/BulkSubmitResult'
+        '400':
+          $ref: '#/components/responses/DocumentIdsRequired'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /expenses/retry:
+    post:
+      tags: [Booking]
+      operationId: retryExpenses
+      summary: Bulk-retry failed expenses
+      description: 'Same as `submitExpenses` but the required status is `failed`; the error text is `Cannot retry expense with status: {status}`.'
+      requestBody:
+        $ref: '#/components/requestBodies/DocumentIds'
+      responses:
+        '200':
+          $ref: '#/components/responses/BulkSubmitResult'
+        '400':
+          $ref: '#/components/responses/DocumentIdsRequired'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /expenses/skip:
+    post:
+      tags: [Booking]
+      operationId: skipExpenses
+      summary: Bulk-skip expenses
+      description: |
+        Moves each listed expense to `skipped` and sets `bookingOwner: human` (the event handler then never touches it),
+        unless it is `submitted`. Any other status, including already `skipped`, is skipped. Partial success is a 200 with per-item results.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [documentIds]
+              properties:
+                documentIds:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: string
+                reason:
+                  type: string
+                  description: Trimmed and cut to 500 characters; stored as `skipReason`. Blank is ignored. Non-strings are ignored.
+      responses:
+        '200':
+          description: Per-item results.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [skipped, failed, results]
+                properties:
+                  skipped:
+                    type: integer
+                  failed:
+                    type: integer
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/BulkItemResult'
+              example:
+                skipped: 1
+                failed: 1
+                results:
+                  - documentId: a
+                    success: true
+                  - documentId: b
+                    success: false
+                    error: 'Cannot skip expense with status: submitted'
+        '400':
+          $ref: '#/components/responses/DocumentIdsRequired'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /expenses/approve-vendor:
+    post:
+      tags: [Booking]
+      operationId: approveVendor
+      summary: Create (or adopt) the QBO vendor for a `new_vendor` expense
+      description: |
+        Requires `needsInputType: new_vendor`. Creates the vendor in QBO (`displayName` = `companyName` = `vendorName`). If QBO answers
+        409 (vendor exists) the existing vendor is adopted, unless it is inactive (502). On success the expense moves to
+        `pending_validation` with `qboVendorRef` set and `needsInputType`/`validationErrors` cleared, and the QBO vendor list cache is
+        invalidated. The expense is not booked here; it waits to be re-processed. Not allowed from `submitted`/`skipped`
+        or when a human holds the expense (409).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [documentId, vendorName]
+              properties:
+                documentId:
+                  type: string
+                vendorName:
+                  type: string
+      responses:
+        '200':
+          description: Vendor created or linked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, vendor]
+                properties:
+                  message:
+                    type: string
+                  vendor:
+                    type: object
+                    description: The QBO vendor (created, or the `existing` one on a duplicate).
+                    required: [id]
+                    properties:
+                      id:
+                        type: string
+                      displayName:
+                        type: string
+                      active:
+                        type: boolean
+        '400':
+          description: 'Missing `documentId`/`vendorName`, or the expense is not awaiting vendor approval (`Expense is not awaiting vendor approval (current: {needsInputType})`).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Expense not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Expense not found
+        '409':
+          description: 'The expense changed (or is held by a human) while approving. Plain `{message}` only: no `error` code, no `qboPurchaseId`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: '`Failed to create vendor` (errors inside the QBO call or the transition), or `Internal server error` (the initial read).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: QBO vendor creation failed, the duplicate response was malformed, or the existing vendor is inactive. Plain `{message}`; no `QBO_AUTH_EXPIRED` code on this route.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /expenses/set-account:
+    post:
+      tags: [Booking]
+      operationId: setAccount
+      summary: Pick the expense account for a `pick_expense_account` expense and book it
+      description: |
+        Requires `needsInputType: pick_expense_account` and a resolved `qboVendorRef`. Books a single line for the first amount,
+        using the default payment account from `CONFIG#defaults`. Does not take an `override`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [documentId, accountRef]
+              properties:
+                documentId:
+                  type: string
+                accountRef:
+                  $ref: '#/components/schemas/QboRef'
+      responses:
+        '200':
+          $ref: '#/components/responses/Booked'
+        '400':
+          description: |
+            One of: `documentId and accountRef (with value and name) are required`;
+            `Expense is not awaiting account selection (current: {needsInputType})`; `Expense has no resolved QBO vendor`;
+            `No valid positive amount on this expense to submit`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Expense not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          $ref: '#/components/responses/BookingConflict'
+        '500':
+          description: '`No default payment account configured (CONFIG#defaults.paymentAccountRef missing)`, `Failed to submit expense`, or `Internal server error`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          $ref: '#/components/responses/QboBookingFailed'
+  /expenses/{documentId}/correct-and-submit:
+    post:
+      tags: [Booking]
+      operationId: correctAndSubmit
+      summary: Correct an expense and book it directly to QBO
+      description: |
+        A human books the corrected expense, bypassing the intent gate. Check order: 404 (unknown expense) → 409 stale
+        (`expectedStatus` / `expectedUpdatedAt` mismatch) → 409 already booked / skipped (unless `override`) → 400 validation →
+        500 (no default payment account) → booking outcome (200 / 409 / 502). The stored item is rewritten to exactly what was booked
+        and `bookingOwner` becomes `human`. `invoiceNumber`: omitted keeps the stored one, `""` clears it. The charge key is recomputed.
+        `override: true` allows rebooking a `submitted`/`skipped` expense and ignores an existing charge marker.
+      parameters:
+        - $ref: '#/components/parameters/DocumentId'
+      requestBody:
+        required: false
+        description: Not marked required by the code (an empty body parses as `{}`), but an empty body always fails validation with 400.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                vendorRef:
+                  $ref: '#/components/schemas/QboRef'
+                lines:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    properties:
+                      accountRef:
+                        $ref: '#/components/schemas/QboRef'
+                      amount:
+                        $ref: '#/components/schemas/Amount'
+                      description:
+                        type: string
+                        description: Defaults to `{vendorDisplay or vendorName} - {documentDate}`.
+                documentDate:
+                  type: string
+                  description: Transaction date, e.g. `2026-03-27`. Required.
+                memo:
+                  type: string
+                  description: 'QBO private note. Default `Manual correct & submit: {description | vendorDisplay | vendorName}`.'
+                invoiceNumber:
+                  type: string
+                override:
+                  type: boolean
+                expectedStatus:
+                  type: string
+                  description: Optimistic concurrency guard. Compared with the stored `status`; a mismatch is a 409 `StaleConflict`.
+                expectedUpdatedAt:
+                  type: string
+                  description: Optimistic concurrency guard. Compared with the stored `updatedAt`; a mismatch is a 409 `StaleConflict`.
+            example:
+              vendorRef:
+                value: '58'
+                name: Restaurant Depot
+              documentDate: '2026-03-27'
+              lines:
+                - accountRef:
+                    value: '77'
+                    name: Cost of Goods Sold
+                  amount: $1,234.56
+              expectedUpdatedAt: '2026-03-27T18:01:02.000Z'
+      responses:
+        '200':
+          $ref: '#/components/responses/Booked'
+        '400':
+          description: Field validation failed. Validation runs before any QBO call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationFailed'
+              example:
+                message: Validation failed
+                errors:
+                  - field: lines[0].amount
+                    message: Amount must parse to a positive number
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Expense not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: >-
+            Stale (`currentUpdatedAt`), already booked (`qboPurchaseId`), skipped (`SKIPPED_REQUIRES_OVERRIDE`),
+            charge in progress (`BOOKING_IN_PROGRESS`) or booked-but-state-changed (`STATE_CONFLICT`). Discriminate on the fields shown.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/StaleConflict'
+                  - $ref: '#/components/schemas/AlreadyBookedConflict'
+                  - $ref: '#/components/schemas/SkippedRequiresOverride'
+                  - $ref: '#/components/schemas/BookingInProgress'
+                  - $ref: '#/components/schemas/StateConflict'
+        '500':
+          description: '`No default payment account configured (CONFIG#defaults.paymentAccountRef missing)`, `Failed to correct and submit expense`, or `Internal server error`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          $ref: '#/components/responses/QboBookingFailed'
+  /expenses/from-document/{documentId}:
+    post:
+      tags: [Expenses]
+      operationId: createExpenseFromDocument
+      summary: Open or create the expense of a Parsely document
+      description: |
+        Idempotent open-or-create for any Parsely document, whatever its type. Never calls QBO and never books; booking is the separate
+        `correctAndSubmit`. The request body is not read (anything is ignored). The tenant comes from the JWT (`custom:tenantId`),
+        never from the body or path. **User ID token only**: a token without `custom:tenantId` (machine or access token) gets 403, because the caller's
+        `Authorization` header is forwarded to Parsely `GET /documents/{id}` (10 s timeout) and Parsely scopes the lookup by tenant.
+
+        Consumer: the frontend's "Book as expense". Decide from `created` and `expense.status`: `200` with `expense.status === "submitted"`
+        means the document is already booked (open read-only). See `docs/e2-from-document-contract.md` for the long form.
+
+        An existing item is returned untouched (`created: false`), never reset, whatever its status or `bookingOwner`. Two concurrent
+        calls: creation is `attribute_not_exists(pk)`; the loser re-reads and gets 200 with the winner's item. A new item is
+        `needs_input` / `needsInputType: review` / `bookingOwner: human` / `attempts: 0` with `vendorName` (or `unknown`), `vendorDisplay`,
+        `documentDate` (or `""`), `amounts` (Parsely strings, e.g. `"$1,234.00"`), `description` and `originalUri` copied from the document;
+        it has no `validationErrors`, `qboVendorRef`, `qboPayload` or `parsedLines`. The event handler never overwrites it
+        (DynamoDB condition `bookingOwner <> 'human'`). A document missing vendor/date/amounts is not an error.
+        There is no 409.
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          description: 1-128 characters of `A-Za-z0-9_-`.
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,128}$'
+      responses:
+        '200':
+          description: An expense already existed (including a lost create race); returned unmodified.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FromDocumentResult'
+              example:
+                created: false
+                expense:
+                  pk: DOC#01J0
+                  sk: state
+                  status: submitted
+        '201':
+          description: No expense existed; one was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FromDocumentResult'
+        '400':
+          description: '`documentId` does not match the pattern: `A valid documentId path parameter is required`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The token has no `custom:tenantId` (machine token, access token) or no `Authorization` header. Message is exactly `Token has no tenant or authorization`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Token has no tenant or authorization
+        '404':
+          description: Parsely has no such document for the caller, or the document/expense belongs to another tenant (indistinguishable, so no existence leak).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, error]
+                properties:
+                  message:
+                    type: string
+                  error:
+                    type: string
+                    const: DOCUMENT_NOT_FOUND
+              example:
+                message: 'Document not found: 01J0'
+                error: DOCUMENT_NOT_FOUND
+        '500':
+          description: '`Failed to create expense` (create lost a race but the winner vanished) or `Internal server error`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: Parsely unreachable, timed out, answered non-2xx other than 404 (including its own 401/403), or returned a document without a string `tenantId` or with another `documentId`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, error]
+                properties:
+                  message:
+                    type: string
+                  error:
+                    type: string
+                    const: PARSELY_UNAVAILABLE
+              example:
+                message: Parsely is unavailable — try again shortly
+                error: PARSELY_UNAVAILABLE
+  /rules:
+    get:
+      tags: [Rules]
+      operationId: listRules
+      summary: List all vendor rules
+      description: Scans `RULE#*/v0`, following pages internally. `vendorName` in each item is the rule's slug (from the key), not the display name stored on the item.
+      responses:
+        '200':
+          description: All rules.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, count]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/VendorRule'
+                  count:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /rules/{vendorName}:
+    parameters:
+      - $ref: '#/components/parameters/VendorName'
+    put:
+      tags: [Rules]
+      operationId: putRule
+      summary: Create or replace a vendor rule
+      description: |
+        Full replace (`PutItem`) of `RULE#{slug}`. Only the fields below are written: **`documentProfile` and `noInvoiceNumber` are not
+        accepted by this endpoint, and replacing a rule drops them if the stored rule had them** (see VendorRule). `ruleType` is required but its value is not validated.
+        `config` defaults to `{}`. `createdAt` is taken from the body, else now; `updatedAt` is now. The response echoes
+        the stored item with `vendorName` exactly as given in the path (not the slug), unlike `listRules`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ruleType, qboVendorRef]
+              properties:
+                ruleType:
+                  $ref: '#/components/schemas/RuleType'
+                config:
+                  $ref: '#/components/schemas/RuleConfig'
+                qboVendorRef:
+                  $ref: '#/components/schemas/QboRef'
+                autoSubmit:
+                  type: boolean
+                defaultExpenseAccountRef:
+                  $ref: '#/components/schemas/QboRef'
+                qboPaymentType:
+                  type: string
+                qboPaymentAccountRef:
+                  $ref: '#/components/schemas/QboRef'
+                createdAt:
+                  type: string
+                  format: date-time
+      responses:
+        '200':
+          description: The stored rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VendorRule'
+        '400':
+          description: >-
+            Path name is empty after slugging (only whitespace, `_`, `-`): `vendorName path parameter is required`;
+            `ruleType is required`; `qboVendorRef with value and name is required`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          description: '`Failed to save rule`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      tags: [Rules]
+      operationId: deleteRule
+      summary: Delete a vendor rule
+      responses:
+        '200':
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: 'Rule deleted: Restaurant Depot'
+        '400':
+          description: Separator-only name. `vendorName path parameter is required`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 'No such rule (`Rule not found: {vendorName}`, name as given).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: '`Failed to delete rule`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /stats:
+    get:
+      tags: [Stats]
+      operationId: getStats
+      summary: Expense counts by status
+      description: |
+        Scans every `DOC#*/state` item. `total` counts all of them, including `pending_validation` and any other status;
+        the per-status counters cover the five dashboard statuses only (`pending_validation` is not surfaced). Not tenant-scoped.
+      responses:
+        '200':
+          description: Counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [total, ready, needs_input, submitted, failed, skipped]
+                properties:
+                  total:
+                    type: integer
+                  ready:
+                    type: integer
+                  needs_input:
+                    type: integer
+                  submitted:
+                    type: integer
+                  failed:
+                    type: integer
+                  skipped:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /qbo/vendors:
+    get:
+      tags: [QBO lookups]
+      operationId: listQboVendors
+      summary: List QBO vendors (cached)
+      description: |
+        Served from a DynamoDB cache (`CACHE#qbo-vendors`) with a 1 hour TTL; on a miss, expiry or `refresh=true` the QBO Service is called
+        and the cache rewritten. Only active vendors (`active !== false`) are returned, as `{ id, displayName }`.
+        `approveVendor` invalidates this cache.
+      parameters:
+        - $ref: '#/components/parameters/Refresh'
+      responses:
+        '200':
+          description: Vendors.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [vendors, count, cachedAt]
+                properties:
+                  vendors:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, displayName]
+                      properties:
+                        id:
+                          type: string
+                        displayName:
+                          type: string
+                  count:
+                    type: integer
+                  cachedAt:
+                    type: string
+                    format: date-time
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '502':
+          $ref: '#/components/responses/QboListFailed'
+  /qbo/accounts:
+    get:
+      tags: [QBO lookups]
+      operationId: listQboAccounts
+      summary: List QBO accounts (cached)
+      description: Same caching as `listQboVendors` (`CACHE#qbo-accounts`, 1 hour TTL, `refresh=true` bypasses). Items are returned as the QBO Service sent them.
+      parameters:
+        - $ref: '#/components/parameters/Refresh'
+      responses:
+        '200':
+          description: Accounts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accounts, count, cachedAt]
+                properties:
+                  accounts:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, fullyQualifiedName, accountType]
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        fullyQualifiedName:
+                          type: string
+                        accountType:
+                          type: string
+                  count:
+                    type: integer
+                  cachedAt:
+                    type: string
+                    format: date-time
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '502':
+          $ref: '#/components/responses/QboListFailed'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Cognito JWT. User calls: the ID token (carries `custom:tenantId`). Machine (client-credentials) tokens also pass the authorizer
+        but get 403 on `createExpenseFromDocument`.
+  parameters:
+    DocumentId:
+      name: documentId
+      in: path
+      required: true
+      description: Parsely document id (the expense key is `DOC#{documentId}`).
+      schema:
+        type: string
+    VendorName:
+      name: vendorName
+      in: path
+      required: true
+      description: >-
+        Vendor display name or slug. The rule key is the slug: lowercased, each run of whitespace/`_`/`-` becomes one `-`, edge hyphens
+        stripped (`Restaurant Depot` and `restaurant-depot` are the same rule). Other punctuation is kept. A name made only of separators is a 400.
+        URL-encode spaces.
+      schema:
+        type: string
+    Refresh:
+      name: refresh
+      in: query
+      required: false
+      description: Case-insensitive `true` bypasses the cache and refetches from QBO. Any other value uses the cache.
+      schema:
+        type: string
+  requestBodies:
+    DocumentIds:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [documentIds]
+            properties:
+              documentIds:
+                type: array
+                minItems: 1
+                items:
+                  type: string
+          example:
+            documentIds: [01J0, 01J1]
+  responses:
+    Unauthorized:
+      description: Missing or invalid JWT, rejected by API Gateway before the Lambda.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: Unauthorized
+    ServerError:
+      description: Unexpected failure (`Failed to ...` / `Internal server error`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    DocumentIdsRequired:
+      description: '`documentIds array is required` (missing, not an array, or empty), or a body that is not valid JSON / not an object.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    BulkSubmitResult:
+      description: Per-item results. Partial success is still 200.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [submitted, failed, results]
+            properties:
+              submitted:
+                type: integer
+                description: Count of successes (also for `retryExpenses`).
+              failed:
+                type: integer
+              results:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BulkItemResult'
+          example:
+            submitted: 1
+            failed: 1
+            results:
+              - documentId: a
+                success: true
+              - documentId: b
+                success: false
+                error: 'Cannot submit expense with status: needs_input'
+    Booked:
+      description: Booked in QBO (or an existing QBO purchase was adopted).
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [message, purchaseId]
+            properties:
+              message:
+                type: string
+                description: >-
+                  `Expense submitted to QBO`, `Expense corrected and submitted to QBO`, or
+                  `Expense already existed in QBO — linked to purchase {id}` when adopted.
+              purchaseId:
+                type: string
+                description: 'QBO purchase id. Note the name: `purchaseId` here, `qboPurchaseId` in the 409.'
+              attachmentFailed:
+                type: boolean
+                description: Best-effort PDF attach failed; the booking stands.
+    BookingConflict:
+      description: Booking refused or not recorded. Discriminate on the fields shown.
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - $ref: '#/components/schemas/AlreadyBookedConflict'
+              - $ref: '#/components/schemas/SkippedRequiresOverride'
+              - $ref: '#/components/schemas/BookingInProgress'
+              - $ref: '#/components/schemas/StateConflict'
+    QboBookingFailed:
+      description: >-
+        QBO booking failed. With `error: QBO_AUTH_EXPIRED` the QBO connection must be re-authorized (the status is 502, not 401);
+        otherwise `message` is `QBO submission failed: {reason}`.
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - $ref: '#/components/schemas/QboAuthExpired'
+              - $ref: '#/components/schemas/Error'
+    QboListFailed:
+      description: >-
+        The QBO Service call failed and there is no usable cache. `error: QBO_AUTH_EXPIRED` when QBO answered 401 with that code
+        (message `QuickBooks authorization has expired. Reconnect QuickBooks.`), otherwise `Failed to load QBO {vendors|accounts}`.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [message]
+            properties:
+              message:
+                type: string
+              error:
+                type: string
+                const: QBO_AUTH_EXPIRED
+  schemas:
+    Error:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+      additionalProperties: true
+    ValidationFailed:
+      type: object
+      required: [message, errors]
+      properties:
+        message:
+          type: string
+          const: Validation failed
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+                description: e.g. `vendorRef.value`, `vendorRef.name`, `documentDate`, `lines`, `lines[0].amount`, `lines[0].accountRef.value`.
+              message:
+                type: string
+    AlreadyBookedConflict:
+      description: The expense (or its charge) is already booked. The frontend offers an override rebook. `qboPurchaseId` is the existing purchase and may be absent when the submitted expense has none recorded.
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+        qboPurchaseId:
+          type: string
+    StaleConflict:
+      description: '`expectedStatus` or `expectedUpdatedAt` did not match. No `error` code; recognise it by `currentUpdatedAt`.'
+      type: object
+      required: [message, currentStatus, currentUpdatedAt]
+      properties:
+        message:
+          type: string
+          const: Expense changed since it was loaded — reload and retry
+        currentStatus:
+          $ref: '#/components/schemas/ExpenseStatus'
+        currentUpdatedAt:
+          type: string
+          format: date-time
+    SkippedRequiresOverride:
+      type: object
+      required: [message, error, currentStatus]
+      properties:
+        message:
+          type: string
+        error:
+          type: string
+          const: SKIPPED_REQUIRES_OVERRIDE
+        currentStatus:
+          type: string
+          const: skipped
+    BookingInProgress:
+      description: Another booking holds the charge reservation and no purchase id is known yet. Retry shortly.
+      type: object
+      required: [message, error]
+      properties:
+        message:
+          type: string
+        error:
+          type: string
+          const: BOOKING_IN_PROGRESS
+    StateConflict:
+      description: QBO WAS booked (`purchaseId`) but the expense changed meanwhile and was not updated. Not an "already booked" case; reload.
+      type: object
+      required: [message, error]
+      properties:
+        message:
+          type: string
+        error:
+          type: string
+          const: STATE_CONFLICT
+        purchaseId:
+          type: string
+    QboAuthExpired:
+      type: object
+      required: [message, error]
+      properties:
+        message:
+          type: string
+          const: QBO connection expired — reconnect QBO and try again
+        error:
+          type: string
+          const: QBO_AUTH_EXPIRED
+        intuitTid:
+          type: string
+          description: Intuit transaction id for support, when QBO supplied one.
+    QboRef:
+      type: object
+      required: [value, name]
+      properties:
+        value:
+          type: string
+          description: QBO entity id.
+        name:
+          type: string
+    Amount:
+      description: Dollar string such as `$1,234.56`, or a number.
+      oneOf:
+        - type: string
+        - type: number
+    BulkItemResult:
+      type: object
+      required: [documentId, success]
+      properties:
+        documentId:
+          type: string
+        success:
+          type: boolean
+        error:
+          type: string
+          description: Present when `success` is false.
+    ExpenseStatus:
+      type: string
+      enum: [ready, needs_input, submitted, failed, skipped, pending_validation]
+      description: '`pending_validation` is transient (set by approveVendor) and not counted in the stats breakdown.'
+    NeedsInputType:
+      type: string
+      enum: [new_vendor, pick_expense_account, unmatched_items, math_error, review]
+      description: '`review` means a human created the expense from a document and nothing is wrong. Clients should treat unknown values as a plain review state.'
+    ValidationError:
+      type: object
+      description: Stored on an expense by the pipeline. (Not the same shape as the 400 `errors[]` of correctAndSubmit, which uses `message`.)
+      required: [field, reason]
+      properties:
+        field:
+          type: string
+        reason:
+          type: string
+        value:
+          type: string
+    ParsedLine:
+      type: object
+      required: [amount, accountRef, description]
+      properties:
+        amount:
+          type: number
+        accountRef:
+          $ref: '#/components/schemas/QboRef'
+        description:
+          type: string
+    QboPayload:
+      type: object
+      required: [docNumber, txnDate, paymentType, paymentAccountRef, entityRef, lines, privateNote]
+      properties:
+        docNumber:
+          type: string
+        txnDate:
+          type: string
+        paymentType:
+          type: string
+        paymentAccountRef:
+          $ref: '#/components/schemas/QboRef'
+        entityRef:
+          $ref: '#/components/schemas/QboRef'
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/ParsedLine'
+        privateNote:
+          type: string
+    Expense:
+      type: object
+      description: The `DOC#{documentId}/state` item, the single source of truth for an expense's lifecycle. Returned as stored, so extra attributes may appear.
+      required:
+        [
+          pk,
+          sk,
+          tenantId,
+          documentId,
+          status,
+          vendorName,
+          documentDate,
+          amounts,
+          attempts,
+          createdAt,
+          updatedAt,
+        ]
+      properties:
+        pk:
+          type: string
+          description: '`DOC#{documentId}`'
+        sk:
+          type: string
+          const: state
+        tenantId:
+          type: string
+        documentId:
+          type: string
+        status:
+          $ref: '#/components/schemas/ExpenseStatus'
+        bookingOwner:
+          type: string
+          enum: [pipeline, human]
+          description: Absent means pipeline. `human` means the event handler never overwrites the item.
+        skipReason:
+          type: string
+          description: Reason a human gave when skipping (max 500 characters).
+        vendorName:
+          type: string
+        vendorDisplay:
+          type: string
+        documentDate:
+          type: string
+        amounts:
+          type: array
+          description: As extracted (dollar strings) or numbers once a human corrected them.
+          items:
+            $ref: '#/components/schemas/Amount'
+        description:
+          type: string
+        originalUri:
+          type: string
+          description: '`s3://.../original.pdf`'
+        invoiceNumber:
+          type: string
+        chargeKey:
+          type: string
+          description: 'Dedup key this expense books under: `CHARGE#{vendorId}#INV#{invoice}` or `CHARGE#{vendorId}#AMT#{amount}#{date}`.'
+        parsedLines:
+          type: array
+          items:
+            $ref: '#/components/schemas/ParsedLine'
+        qboPayload:
+          $ref: '#/components/schemas/QboPayload'
+        validationErrors:
+          type: array
+          items:
+            $ref: '#/components/schemas/ValidationError'
+        needsInputType:
+          $ref: '#/components/schemas/NeedsInputType'
+        qboDocNumber:
+          type: string
+        qboPurchaseId:
+          type: string
+        qboVendorRef:
+          $ref: '#/components/schemas/QboRef'
+        attachmentUploaded:
+          type: boolean
+        attachmentFailed:
+          type: boolean
+        submittedAt:
+          type: string
+          format: date-time
+        failedAt:
+          type: string
+          format: date-time
+        failureReason:
+          type: string
+        lastAttempt:
+          type: string
+          format: date-time
+        attempts:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      additionalProperties: true
+    FromDocumentResult:
+      type: object
+      required: [created, expense]
+      properties:
+        created:
+          type: boolean
+        expense:
+          $ref: '#/components/schemas/Expense'
+    RuleType:
+      type: string
+      enum: [amount_range, catalog_reconcile]
+      description: The stored type is the one the event handler reads. `putRule` does not validate it.
+    RuleConfig:
+      type: object
+      description: '`catalog_reconcile` uses `extractionPrompt`, `categoryToAccount`, `matchThreshold`; `amount_range` uses `min`, `max`. Not validated by the API.'
+      properties:
+        extractionPrompt:
+          type: string
+        categoryToAccount:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/QboRef'
+        matchThreshold:
+          type: number
+        min:
+          type: number
+        max:
+          type: number
+    VendorRule:
+      type: object
+      description: >-
+        The `RULE#{slug}/v0` item. `documentProfile` and `noInvoiceNumber` are read by the event handler but are not writable through
+        `putRule`; they are set by seeding the table directly.
+      required: [pk, sk, vendorName, ruleType, config]
+      properties:
+        pk:
+          type: string
+          description: '`RULE#{slug}`'
+        sk:
+          type: string
+          const: v0
+        vendorName:
+          type: string
+          description: The slug in `listRules`; the path value as given in the `putRule` response.
+        ruleType:
+          $ref: '#/components/schemas/RuleType'
+        config:
+          $ref: '#/components/schemas/RuleConfig'
+        qboVendorRef:
+          $ref: '#/components/schemas/QboRef'
+        defaultExpenseAccountRef:
+          $ref: '#/components/schemas/QboRef'
+        qboPaymentType:
+          type: string
+        qboPaymentAccountRef:
+          $ref: '#/components/schemas/QboRef'
+        autoSubmit:
+          type: boolean
+        documentProfile:
+          type: string
+          description: Optional per-vendor context injected into the intent-classification prompt (document lifecycle notes). Read-only through this API.
+        noInvoiceNumber:
+          type: boolean
+          description: Forces an empty invoice number for senders whose documents carry none, so dedup uses vendor+amount+date. Read-only through this API.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      additionalProperties: true
