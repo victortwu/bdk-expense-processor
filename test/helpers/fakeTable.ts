@@ -88,19 +88,41 @@ export const evalCondition = (
   return parseOr()
 }
 
+/** Strict like DynamoDB: an unparsed SET/REMOVE clause throws (the fake must not silently skip it). */
 const applyUpdate = (item: Item, expr: string, names: Names, values: Values): Item => {
   const next = { ...item }
-  const [setPart, removePart] = expr.replace(/^SET /, '').split(' REMOVE ')
-  const re = /(\S+) = (?:if_not_exists\((\S+), (:\w+)\) \+ (:\w+)|(:\w+))/g
-  for (const m of setPart.matchAll(re)) {
+  const parts = expr.match(/^(?:SET (.+?))?(?: ?REMOVE (.+))?$/)
+  if (!parts || (!parts[1] && !parts[2])) throw new Error(`fakeTable: bad UpdateExpression: ${expr}`)
+  const [, setPart = '', removePart] = parts
+  const re = /(\S+) = (?:if_not_exists\((\S+), (:\w+)\)(?: \+ (:\w+))?|(:\w+))(?:, |$)/y
+  while (re.lastIndex < setPart.length) {
+    const m = re.exec(setPart)
+    if (!m) throw new Error(`fakeTable: unsupported SET clause at: ${setPart.slice(re.lastIndex)}`)
     const field = names[m[1]] ?? m[1]
-    next[field] = m[2]
-      ? ((item[names[m[2]] ?? m[2]] as number) ?? (values[m[3]] as number)) +
-        (values[m[4]] as number)
-      : values[m[5]]
+    if (m[2]) {
+      const base = item[names[m[2]] ?? m[2]] ?? values[m[3]]
+      next[field] = m[4] ? (base as number) + (values[m[4]] as number) : base
+    } else {
+      next[field] = values[m[5]]
+    }
   }
-  for (const f of removePart?.split(', ') ?? []) delete next[names[f.trim()] ?? f.trim()]
+  for (const f of removePart?.split(', ') ?? []) {
+    if (!/^#?\w+$/.test(f.trim())) throw new Error(`fakeTable: unsupported REMOVE clause: ${f}`)
+    delete next[names[f.trim()] ?? f.trim()]
+  }
   return next
+}
+
+/** Real DynamoDB rejects ExpressionAttributeNames/Values that no expression references. */
+const assertNoUnusedPlaceholders = (
+  exprs: (string | undefined)[],
+  names: Names = {},
+  values: Values = {},
+) => {
+  const text = exprs.filter(Boolean).join(' ')
+  for (const k of [...Object.keys(names), ...Object.keys(values)]) {
+    if (!new RegExp(`${k}(?!\\w)`).test(text)) throw new Error(`fakeTable: unused placeholder ${k}`)
+  }
 }
 
 export const installFakeTable = (
@@ -144,16 +166,19 @@ export const installFakeTable = (
       input.ExpressionAttributeNames,
       input.ExpressionAttributeValues,
     )
-    store.set(
-      keyOf(input.Key),
-      applyUpdate(
-        existing ?? { ...input.Key },
-        input.UpdateExpression,
-        input.ExpressionAttributeNames ?? {},
-        input.ExpressionAttributeValues ?? {},
-      ),
+    assertNoUnusedPlaceholders(
+      [input.UpdateExpression, input.ConditionExpression],
+      input.ExpressionAttributeNames,
+      input.ExpressionAttributeValues,
     )
-    return {}
+    const updated = applyUpdate(
+      existing ?? { ...input.Key },
+      input.UpdateExpression,
+      input.ExpressionAttributeNames ?? {},
+      input.ExpressionAttributeValues ?? {},
+    )
+    store.set(keyOf(input.Key), updated)
+    return input.ReturnValues === 'ALL_NEW' ? { Attributes: { ...updated } } : {}
   })
   mock.on(DeleteCommand).callsFake(async (input) => {
     check(

@@ -587,12 +587,15 @@ paths:
     put:
       tags: [Rules]
       operationId: putRule
-      summary: Create or replace a vendor rule
+      summary: Create or partially update a vendor rule
       description: |
-        Full replace (`PutItem`) of `RULE#{slug}`. Only the fields below are written: **`documentProfile` and `noInvoiceNumber` are not
-        accepted by this endpoint, and replacing a rule drops them if the stored rule had them** (see VendorRule). `ruleType` is required but its value is not validated.
-        `config` defaults to `{}`. `createdAt` is taken from the body, else now; `updatedAt` is now. The response echoes
-        the stored item with `vendorName` exactly as given in the path (not the slug), unlike `listRules`.
+        Partial update (`UpdateItem`) of `RULE#{slug}`. `ruleType` and `qboVendorRef` are required and always written
+        (`ruleType` value is not validated). Every other field is **absent = unchanged**, a value = set, and an explicit
+        `null` = remove the attribute. So a save that omits `documentProfile`, `noInvoiceNumber` or any other stored attribute
+        keeps it. `config`, when sent, replaces the whole stored config; when absent it is left as is (`{}` on create).
+        `documentProfile` is trimmed (max 4000 chars; empty after trim removes it). `createdAt` is set once and
+        any `createdAt` in the body is ignored; `updatedAt` is now. The response is the full stored item (`ALL_NEW`) with
+        `vendorName` exactly as given in the path (not the slug), unlike `listRules`.
       requestBody:
         required: true
         content:
@@ -615,9 +618,11 @@ paths:
                   type: string
                 qboPaymentAccountRef:
                   $ref: '#/components/schemas/QboRef'
-                createdAt:
-                  type: string
-                  format: date-time
+                documentProfile:
+                  type: [string, 'null']
+                  description: Trimmed first; at most 4000 characters after trimming. Empty after trim removes it.
+                noInvoiceNumber:
+                  type: [boolean, 'null']
       responses:
         '200':
           description: The stored rule.
@@ -628,7 +633,8 @@ paths:
         '400':
           description: >-
             Path name is empty after slugging (only whitespace, `_`, `-`): `vendorName path parameter is required`;
-            `ruleType is required`; `qboVendorRef with value and name is required`.
+            `ruleType is required`; `qboVendorRef with value and name is required`; `documentProfile must be a string`;
+            `documentProfile must be at most 4000 characters`; `noInvoiceNumber must be a boolean`.
           content:
             application/json:
               schema:
@@ -1241,8 +1247,8 @@ components:
     VendorRule:
       type: object
       description: >-
-        The `RULE#{slug}/v0` item. `documentProfile` and `noInvoiceNumber` are read by the event handler but are not writable through
-        `putRule`; they are set by seeding the table directly.
+        The `RULE#{slug}/v0` item. `documentProfile` and `noInvoiceNumber` are read by the event handler and writable through
+        `putRule`; saving a rule without them leaves them unchanged.
       required: [pk, sk, vendorName, ruleType, config]
       properties:
         pk:
@@ -1270,10 +1276,10 @@ components:
           type: boolean
         documentProfile:
           type: string
-          description: Optional per-vendor context injected into the intent-classification prompt (document lifecycle notes). Read-only through this API.
+          description: Optional per-vendor context injected into the intent-classification prompt (document lifecycle notes).
         noInvoiceNumber:
           type: boolean
-          description: Forces an empty invoice number for senders whose documents carry none, so dedup uses vendor+amount+date. Read-only through this API.
+          description: Forces an empty invoice number for senders whose documents carry none, so dedup uses vendor+amount+date.
         createdAt:
           type: string
           format: date-time

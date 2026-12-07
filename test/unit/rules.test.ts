@@ -104,3 +104,127 @@ describe('listRules', () => {
     expect(JSON.parse(res.body).items[0].vendorName).toBe('centurylink')
   })
 })
+
+describe('putRule partial update', () => {
+  const seeded = {
+    pk: 'RULE#restaurant-depot',
+    sk: 'v0',
+    vendorName: 'restaurant-depot',
+    ruleType: 'catalog_reconcile',
+    config: {},
+    qboVendorRef: { value: '9', name: 'Restaurant Depot' },
+    qboPaymentType: 'CreditCard',
+    defaultExpenseAccountRef: { value: '1', name: 'COGS' },
+    documentProfile: 'receipts are paid at register',
+    noInvoiceNumber: true,
+    createdAt: '2020-01-01T00:00:00.000Z',
+  }
+  const stored = () => table.get('RULE#restaurant-depot', 'v0')
+  const bodyOf = (res: unknown) => JSON.parse((res as { body: string }).body)
+
+  it('a UI-shaped save keeps documentProfile, noInvoiceNumber and other unsent attributes', async () => {
+    table.put(seeded)
+    const res = await putRule(
+      event('Restaurant Depot', { ...ruleBody, ruleType: 'catalog_reconcile', autoSubmit: true }),
+      ddb,
+    )
+    expect(res.statusCode).toBe(200)
+    expect(stored()).toMatchObject({
+      documentProfile: 'receipts are paid at register',
+      noInvoiceNumber: true,
+      qboPaymentType: 'CreditCard',
+      defaultExpenseAccountRef: { value: '1', name: 'COGS' },
+      autoSubmit: true,
+      createdAt: '2020-01-01T00:00:00.000Z',
+    })
+    expect(bodyOf(res)).toMatchObject({ documentProfile: 'receipts are paid at register' })
+    expect(bodyOf(res).noInvoiceNumber).toBe(true)
+  })
+
+  it('sets documentProfile (trimmed) and noInvoiceNumber on create', async () => {
+    const res = await putRule(
+      event('CenturyLink', { ...ruleBody, documentProfile: '  hi  ', noInvoiceNumber: true }),
+      ddb,
+    )
+    expect(res.statusCode).toBe(200)
+    expect(table.get('RULE#centurylink', 'v0')).toMatchObject({
+      vendorName: 'CenturyLink',
+      config: {},
+      documentProfile: 'hi',
+      noInvoiceNumber: true,
+    })
+  })
+
+  it('explicit null removes an optional field; absent leaves it', async () => {
+    table.put(seeded)
+    await putRule(
+      event('Restaurant Depot', { ...ruleBody, documentProfile: null, noInvoiceNumber: null }),
+      ddb,
+    )
+    expect(stored()).not.toHaveProperty('documentProfile')
+    expect(stored()).not.toHaveProperty('noInvoiceNumber')
+    expect(stored()).toHaveProperty('qboPaymentType')
+  })
+
+  it('absent config keeps a stored config; sent config replaces it whole', async () => {
+    table.put({ ...seeded, config: { min: 1, max: 9 } })
+    const { config: _omit, ...noConfig } = ruleBody as Record<string, unknown>
+    await putRule(event('Restaurant Depot', noConfig), ddb)
+    expect(stored()?.config).toEqual({ min: 1, max: 9 })
+    await putRule(event('Restaurant Depot', { ...noConfig, config: { max: 3 } }), ddb)
+    expect(stored()?.config).toEqual({ max: 3 })
+  })
+
+  it('ignores a body createdAt', async () => {
+    table.put(seeded)
+    await putRule(event('Restaurant Depot', { ...ruleBody, createdAt: '1999-01-01' }), ddb)
+    expect(stored()?.createdAt).toBe('2020-01-01T00:00:00.000Z')
+    await putRule(event('CenturyLink', { ...ruleBody, createdAt: '1999-01-01' }), ddb)
+    const created = table.get('RULE#centurylink', 'v0')?.createdAt as string
+    expect(created).not.toBe('1999-01-01')
+    expect(Date.now() - Date.parse(created)).toBeLessThan(60_000)
+  })
+
+  it.each(['', '   '])('documentProfile %j removes the field', async (documentProfile) => {
+    table.put(seeded)
+    await putRule(event('Restaurant Depot', { ...ruleBody, documentProfile }), ddb)
+    expect(stored()).not.toHaveProperty('documentProfile')
+  })
+
+  it('accepts documentProfile of exactly 4000 chars after trim, rejects 4001', async () => {
+    const ok = await putRule(
+      event('Restaurant Depot', { ...ruleBody, documentProfile: ` ${'x'.repeat(4000)} ` }),
+      ddb,
+    )
+    expect(ok.statusCode).toBe(200)
+    expect((stored()?.documentProfile as string).length).toBe(4000)
+    const bad = await putRule(
+      event('Restaurant Depot', { ...ruleBody, documentProfile: 'x'.repeat(4001) }),
+      ddb,
+    )
+    expect(bad.statusCode).toBe(400)
+  })
+
+  it('stores noInvoiceNumber false as false', async () => {
+    table.put(seeded)
+    await putRule(event('Restaurant Depot', { ...ruleBody, noInvoiceNumber: false }), ddb)
+    expect(stored()?.noInvoiceNumber).toBe(false)
+  })
+
+  it('defaultExpenseAccountRef null removes it', async () => {
+    table.put(seeded)
+    await putRule(event('Restaurant Depot', { ...ruleBody, defaultExpenseAccountRef: null }), ddb)
+    expect(stored()).not.toHaveProperty('defaultExpenseAccountRef')
+  })
+
+  it.each([
+    [{ documentProfile: 5 }, 'documentProfile must be a string'],
+    [{ documentProfile: 'x'.repeat(4001) }, 'documentProfile must be at most 4000 characters'],
+    [{ noInvoiceNumber: 'yes' }, 'noInvoiceNumber must be a boolean'],
+  ])('rejects %j with 400', async (extra, message) => {
+    const res = await putRule(event('Restaurant Depot', { ...ruleBody, ...extra }), ddb)
+    expect(res.statusCode).toBe(400)
+    expect(bodyOf(res).message).toBe(message)
+    expect(stored()).toBeUndefined()
+  })
+})
