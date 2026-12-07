@@ -1,0 +1,68 @@
+# BDK Expense Processor
+
+Expense automation for Berliner Doner Kebab (BDK). It turns financial documents processed by Parsely (invoices, receipts, bills) into QuickBooks Online (QBO) purchases, and parks anything uncertain for a person to review. A JWT-protected HTTP API lets people review, correct, book, skip and retry expenses and manage the per-vendor booking rules.
+
+This is one customer deployment built on generic components:
+
+- [Parsely](https://victortwu.github.io/data-management-cdk/): the multi-tenant document pipeline that emits `DocumentProcessed` events and holds the documents.
+- [Parsely QBO Service](https://victortwu.github.io/data-management-qbo-service/): the QuickBooks Online adapter this service books through.
+
+Docs in this site:
+
+- [API reference (Redoc)](api.html) and the raw [OpenAPI 3.1 file](openapi.yaml)
+- [Auto-process switch runbook](auto-process-switch.md): arm and disarm automatic booking.
+- [`POST /expenses/from-document/{documentId}` contract](e2-from-document-contract.md)
+- Source: [victortwu/bdk-expense-processor](https://github.com/victortwu/bdk-expense-processor)
+
+## What it does
+
+```
+Parsely DocumentProcessed event (EventBridge)
+  -> SQS queue (+ DLQ)
+  -> EventHandler Lambda
+       1. resolve the vendor (alias match, then LLM classification)
+       2. intent gate: an LLM labels the document bill, reminder, receipt, statement or unknown
+       3. deterministic decision: book, skip, or send to review
+       4. vendor rule: choose the QBO account and line items
+       5. book through the QBO Service, attach the PDF, record the result
+  -> expense row (DynamoDB) visible and editable through the Expense API
+```
+
+Accrual policy: the bill is the booking event. Reminders and statements never book. A receipt books nothing unless it references a charge that is already booked, and a receipt for an unrecorded bill goes to review. The intent LLM is advisory. The booking decision is a pure function with no AWS or LLM calls, so it can be unit tested.
+
+## Safety model
+
+- **Bias to not booking.** Low confidence, unknown intent, and any ambiguity produce `needs_input` (review) instead of a purchase.
+- **Dedup markers.** Each charge (vendor plus normalized invoice number) has a `CHARGE#` marker in DynamoDB. A reservation is written atomically before the QBO call, so two concurrent bookings of the same charge cannot both post. A reservation older than two minutes is treated as orphaned from a crashed Lambda and can be taken over. The final marker carries the QBO purchase id.
+- **Human hold.** An expense a person has taken over has `bookingOwner: human` and automation leaves it alone. Overrides for skipped or already-booked charges exist only on the explicit `correct-and-submit` action.
+- **Guards.** A document that references several distinct invoice numbers is treated as a payment or statement and goes to review. Non-positive amounts and negative printed totals never book. Per-vendor flags handle vendors whose documents carry no usable invoice number.
+- **Throttling.** Production limits event handler concurrency and receive count so bulk backfills do not exhaust Bedrock or QBO rate limits. Messages that fail repeatedly go to the DLQ.
+- **Arming switch.** `autoProcess` per stage enables or disables the queue consumer. Disarmed, events buffer in the queue for up to 14 days. See the [runbook](auto-process-switch.md).
+
+## Stacks
+
+| Stack | Contents |
+|-------|----------|
+| `{Stage}-BDK-ExpenseProcessorEventStack` | DynamoDB table, KMS key, SQS queue and DLQ, EventBridge rule, event handler Lambda. Publishes table name and key ARN to SSM. |
+| `{Stage}-BDK-ExpenseProcessorApiStack` | HTTP API, JWT authorizer, API Lambda. Reads the Event stack's SSM parameters. |
+
+Deploy the Event stack first, then the Api stack.
+
+## Authentication
+
+Every Expense API route sits behind the Cognito JWT authorizer shared with Parsely. Send the Cognito ID token for user calls. Only `POST /expenses/from-document/{documentId}` reads the token's tenant claim and forwards the caller's token to Parsely.
+
+## Runbooks
+
+- Arm, disarm, or re-enable the queue consumer: [auto-process-switch.md](auto-process-switch.md).
+- Review a held expense: list with `GET /expenses?status=needs_input`, fix it with `correct-and-submit`, or `skip` it. See the [API reference](api.html).
+- Retry a failed booking: `POST /expenses/retry`.
+
+## Develop
+
+```bash
+npm ci
+npm test
+```
+
+`test/openapi.test.ts` fails when `docs/openapi.yaml` and the stack's routes differ.
