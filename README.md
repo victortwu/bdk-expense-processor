@@ -13,6 +13,7 @@ Deploy order: **Event stack, then Api stack** (the Api stack fails to deploy wit
 
 ## Docs
 
+- Site: https://victortwu.github.io/bdk-expense-processor/ (API reference: https://victortwu.github.io/bdk-expense-processor/api.html)
 - API: [docs/openapi.yaml](docs/openapi.yaml) (OpenAPI 3.1). `test/openapi.test.ts` keeps it in step with the stack's routes.
 - Booking on/off switch per stage: [docs/auto-process-switch.md](docs/auto-process-switch.md).
 - `POST /expenses/from-document/{documentId}`: [docs/e2-from-document-contract.md](docs/e2-from-document-contract.md).
