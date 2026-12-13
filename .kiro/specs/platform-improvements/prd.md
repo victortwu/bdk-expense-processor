@@ -104,6 +104,14 @@ Parsely side: PRS-MCP-1 to 4. This PRD supersedes the June 2026 draft spec (`Dat
 | REQ-UI-3 | Classifications page shows effectiveness (match rate, correction rate, unclassified, low confidence, unmatched vendor) from the Parsely metrics. After the first Parsely checkpoint. | C3 |
 | REQ-RULE-6, REQ-RULE-7 | See 5.2. Tracked in the frontend repo as E8 and E9. | E8, E9 |
 
+**Decision (2026-12-09): authentication for MCP callers.** Both token types are supported. Every MCP server forwards the bearer token it receives and never substitutes its own credentials, so each API's authorizer and tenant mapping remain the only gate.
+
+- **Machine tokens** (client credentials, one tenant per client via the client-to-tenant map): unattended agents and developer tools. First increment is read-only scope, one client per agent, secrets in Secrets Manager and never in shared client config. A machine client gets write scope only for a named, reviewed use. No machine client gets write scope on the expense MCP server in Prod without a deliberate decision.
+- **Per-user tokens:** chat UIs for signed-in people. The UI passes its own token through. Write tools start with per-user tokens only. Routes that forward the caller's identity (for example from-document) need a user token, because machine tokens carry no tenant.
+- Write tools are hidden from tokens that lack the write scope. Each tool call logs the token subject or client id. Machine clients are not shared between people.
+- Write tools on the expense side still pass through the booking guards whatever the token type, and the ledger service stays internal.
+- The authorization-code flow with PKCE for desktop clients that need a user identity is deferred until a concrete need exists, and would be its own issue.
+
 ## 6. Phasing and dependencies
 
 | Wave | Work | Notes |
@@ -145,12 +153,13 @@ Same-repo collisions: Epics A and B both change `data-management-cdk`, so use se
 | 2026-12-09 | MCP is its own epic, additive, one server per service. Chat UIs are separate projects. |
 | 2026-12-09 | Rules are deterministic, with the LLM as extractor and advisory only. |
 | 2026-12-09 | PRD is the master document; epics and issues derive from it. |
+| 2026-12-09 | MCP auth: support machine tokens (read-only first, one client per agent) and per-user tokens (chat UIs, write tools first). Servers forward tokens and never hold data-access credentials. See section 5.4. |
 
 ## 10. Open questions
 
 1. Real accuracy and truncation rates (answered by REQ-OBS and PRS-OBS).
 2. Search engine choice and whether expenses share it (PRS-SRCH-6, REQ-SRCH-3).
-3. Agent auth: machine tokens (one tenant per client) versus per-user tokens.
+3. Resolved 2026-12-09: both token types are supported (decision in section 5.4). Open only: whether a desktop client ever needs the authorization-code flow.
 4. Whether an opt-in narrow LLM auto-book band is ever wanted (decide after REQ-OBS-9).
 
 ## 11. Traceability (epic issues)
