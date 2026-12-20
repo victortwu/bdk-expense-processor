@@ -86,10 +86,7 @@ export const recordDecision = async (
   tableName: string,
   record: DecisionRecord,
 ): Promise<void> => {
-  // The key attributes are never part of the SET.
-  const entries = Object.entries(record).filter(
-    ([name, value]) => value !== undefined && name !== 'pk' && name !== 'sk',
-  )
+  const entries = Object.entries(record).filter(([, value]) => value !== undefined)
   await ddb.send(
     new UpdateCommand({
       TableName: tableName,
