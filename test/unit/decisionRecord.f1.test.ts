@@ -13,7 +13,12 @@
  * Contract (spec .kiro/specs/expense-observability/spec.md sections 0-3, D1/D2/D3/D5/D6).
  */
 import { mockClient } from 'aws-sdk-client-mock'
-import { DynamoDBDocumentClient, PutCommand, UpdateCommand, GetCommand } from '@aws-sdk/lib-dynamodb'
+import {
+  DynamoDBDocumentClient,
+  PutCommand,
+  UpdateCommand,
+  GetCommand,
+} from '@aws-sdk/lib-dynamodb'
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge'
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3'
 import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime'
@@ -41,8 +46,9 @@ const bedrockMock = mockClient(BedrockRuntimeClient)
 
 // `decisionKey` does not exist yet (RED). Reach it through the namespace so a missing export is an
 // assertion failure in the contract test below, not a compile error that hides every other test.
-const decisionKeyFn = (keys as unknown as { decisionKey?: (id: string) => { pk: string; sk: string } })
-  .decisionKey
+const decisionKeyFn = (
+  keys as unknown as { decisionKey?: (id: string) => { pk: string; sk: string } }
+).decisionKey
 
 const DOC_ID = CANONICAL_DOCUMENT_PROCESSED_DETAIL.documentId
 const DECISION_PK = `DOC#${DOC_ID}`
@@ -87,7 +93,9 @@ const invoke = (detail: Record<string, unknown> = CANONICAL_DOCUMENT_PROCESSED_D
 const modelSays = (modelJson: Record<string, unknown> | string) => {
   const text = typeof modelJson === 'string' ? modelJson : JSON.stringify(modelJson)
   bedrockMock.on(InvokeModelCommand).resolves({
-    body: new TextEncoder().encode(JSON.stringify({ output: { message: { content: [{ text }] } } })),
+    body: new TextEncoder().encode(
+      JSON.stringify({ output: { message: { content: [{ text }] } } }),
+    ),
   } as never)
 }
 
@@ -140,7 +148,10 @@ const obsFailureLogs = (): unknown[][] =>
 const isDecisionUpdate = (c: { args: unknown[] }) =>
   ((c.args[0] as { input: { Key?: { sk?: string } } }).input.Key?.sk ?? '') === 'decision'
 const decisionUpdates = () =>
-  ddbMock.commandCalls(UpdateCommand).filter(isDecisionUpdate).map((c) => c.args[0].input)
+  ddbMock
+    .commandCalls(UpdateCommand)
+    .filter(isDecisionUpdate)
+    .map((c) => c.args[0].input)
 /** Every non-decision DynamoDB command, in order, with timestamps normalised. */
 const nonDecisionSequence = () =>
   JSON.parse(
@@ -148,14 +159,15 @@ const nonDecisionSequence = () =>
       ddbMock
         .calls()
         .filter((c) => !(c.args[0] instanceof UpdateCommand && isDecisionUpdate(c)))
-        .map((c) => ({ name: c.args[0].constructor.name, input: (c.args[0] as { input: unknown }).input })),
+        .map((c) => ({
+          name: c.args[0].constructor.name,
+          input: (c.args[0] as { input: unknown }).input,
+        })),
     ).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<ts>'),
   )
 
 const decisionItem = (table: ReturnType<typeof installFakeTable>) =>
-  table.get(DECISION_PK, 'decision') as
-    | (Item & { intent?: Record<string, unknown> })
-    | undefined
+  table.get(DECISION_PK, 'decision') as (Item & { intent?: Record<string, unknown> }) | undefined
 
 const hasUndefinedDeep = (v: unknown): boolean =>
   v === undefined ||
@@ -256,14 +268,40 @@ describe('F1 AC1: intent snapshot is stored (real classifyIntent, real decideBoo
   })
 
   it.each([
-    ['reminder', { financialIntent: 'reminder', invoiceNumber: 'INV-2', intentRationale: 'autopay scheduled' }, 'skipped'],
-    ['statement', { financialIntent: 'statement', invoiceNumber: undefined, intentRationale: 'monthly summary' }, 'skipped'],
+    [
+      'reminder',
+      { financialIntent: 'reminder', invoiceNumber: 'INV-2', intentRationale: 'autopay scheduled' },
+      'skipped',
+    ],
+    [
+      'statement',
+      {
+        financialIntent: 'statement',
+        invoiceNumber: undefined,
+        intentRationale: 'monthly summary',
+      },
+      'skipped',
+    ],
     [
       'receipt without a recorded bill',
-      { financialIntent: 'receipt', invoiceNumber: undefined, referencedInvoiceNumbers: ['INV-OLD'], intentRationale: 'payment received' },
+      {
+        financialIntent: 'receipt',
+        invoiceNumber: undefined,
+        referencedInvoiceNumbers: ['INV-OLD'],
+        intentRationale: 'payment received',
+      },
       'needs_input',
     ],
-    ['unknown/low (needs_review)', { financialIntent: 'unknown', intentConfidence: 'low', invoiceNumber: undefined, intentRationale: 'cannot tell' }, 'needs_input'],
+    [
+      'unknown/low (needs_review)',
+      {
+        financialIntent: 'unknown',
+        intentConfidence: 'low',
+        invoiceNumber: undefined,
+        intentRationale: 'cannot tell',
+      },
+      'needs_input',
+    ],
     ['bill with medium->low confidence', { intentConfidence: 'low' }, 'needs_input'],
   ])('3. %s: snapshot stored, no QBO POST', async (_n, over, status) => {
     const table = setup()
@@ -313,7 +351,10 @@ describe('F1 AC1: intent snapshot is stored (real classifyIntent, real decideBoo
     await invoke()
 
     expect(purchasePosts()).toBe(0)
-    expect(decisionItem(table)?.intent).toMatchObject({ invoiceNumber: 'INV-1001', source: 'model' })
+    expect(decisionItem(table)?.intent).toMatchObject({
+      invoiceNumber: 'INV-1001',
+      source: 'model',
+    })
   })
 })
 
@@ -395,52 +436,67 @@ describe('F1 AC4 (mandatory negative): the decision write failing changes nothin
       seq: nonDecisionSequence(),
       posts: purchasePosts(),
       fetches: fetchCalls.map((c) => `${c.method ?? 'GET'} ${c.url}`),
-      state: JSON.stringify(table.get(DECISION_PK, 'state')).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<ts>'),
+      state: JSON.stringify(table.get(DECISION_PK, 'state')).replace(
+        /\d{4}-\d\d-\d\dT[\d:.]+Z/g,
+        '<ts>',
+      ),
       markers: [...table.store.keys()].filter((k) => k.includes('|marker')),
       events: ebMock.commandCalls(PutEventsCommand).length,
     }
   }
 
   const ccf = () =>
-    Object.assign(new Error('conditional check failed'), { name: 'ConditionalCheckFailedException' })
+    Object.assign(new Error('conditional check failed'), {
+      name: 'ConditionalCheckFailedException',
+    })
 
   it.each([
     ['generic Error', () => new Error('ddb exploded: SYNTHETIC-TEXT-7Q3')],
     ['ConditionalCheckFailedException', ccf],
-    ['ProvisionedThroughputExceededException', () => Object.assign(new Error('slow down'), { name: 'ProvisionedThroughputExceededException' })],
-  ])('6. decision UpdateCommand rejects with %s: handler resolves, booking+state+marker identical, logged once', async (_n, mkErr) => {
-    // run A: decision write succeeds
-    const a = await baseline()
-    expect(a.posts).toBe(1)
-    expect(decisionUpdates()).toHaveLength(1) // (RED: no decision write exists yet)
+    [
+      'ProvisionedThroughputExceededException',
+      () =>
+        Object.assign(new Error('slow down'), { name: 'ProvisionedThroughputExceededException' }),
+    ],
+  ])(
+    '6. decision UpdateCommand rejects with %s: handler resolves, booking+state+marker identical, logged once',
+    async (_n, mkErr) => {
+      // run A: decision write succeeds
+      const a = await baseline()
+      expect(a.posts).toBe(1)
+      expect(decisionUpdates()).toHaveLength(1) // (RED: no decision write exists yet)
 
-    // run B: identical input, decision write rejects
-    beforeEachReset()
-    const table = setup()
-    modelSays(bill())
-    ddbMock.on(UpdateCommand, { Key: { sk: 'decision' } }).rejects(mkErr())
+      // run B: identical input, decision write rejects
+      beforeEachReset()
+      const table = setup()
+      modelSays(bill())
+      ddbMock.on(UpdateCommand, { Key: { sk: 'decision' } }).rejects(mkErr())
 
-    await expect(invoke()).resolves.toBeUndefined() // SQS acks
+      await expect(invoke()).resolves.toBeUndefined() // SQS acks
 
-    expect(decisionUpdates().length).toBeGreaterThanOrEqual(1) // it was attempted
-    expect(purchasePosts()).toBe(1)
-    expect(fetchCalls.map((c) => `${c.method ?? 'GET'} ${c.url}`)).toEqual(a.fetches)
-    expect(nonDecisionSequence()).toEqual(a.seq)
-    expect(
-      JSON.stringify(table.get(DECISION_PK, 'state')).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<ts>'),
-    ).toBe(a.state)
-    expect([...table.store.keys()].filter((k) => k.includes('|marker'))).toEqual(a.markers)
-    expect(ebMock.commandCalls(PutEventsCommand)).toHaveLength(a.events)
-    expect(table.get(DECISION_PK, 'decision')).toBeUndefined()
+      expect(decisionUpdates().length).toBeGreaterThanOrEqual(1) // it was attempted
+      expect(purchasePosts()).toBe(1)
+      expect(fetchCalls.map((c) => `${c.method ?? 'GET'} ${c.url}`)).toEqual(a.fetches)
+      expect(nonDecisionSequence()).toEqual(a.seq)
+      expect(
+        JSON.stringify(table.get(DECISION_PK, 'state')).replace(
+          /\d{4}-\d\d-\d\dT[\d:.]+Z/g,
+          '<ts>',
+        ),
+      ).toBe(a.state)
+      expect([...table.store.keys()].filter((k) => k.includes('|marker'))).toEqual(a.markers)
+      expect(ebMock.commandCalls(PutEventsCommand)).toHaveLength(a.events)
+      expect(table.get(DECISION_PK, 'decision')).toBeUndefined()
 
-    // logged exactly once, with errorName, never document text
-    const logs = obsFailureLogs()
-    expect(logs).toHaveLength(1)
-    const payload = JSON.stringify(logs[0])
-    expect(payload).toContain('errorName')
-    expect(payload).not.toContain('SYNTHETIC-TEXT-7Q3') // doc text / error message must not leak
-    expect(payload).not.toContain('Open balance with remit-to stub')
-  })
+      // logged exactly once, with errorName, never document text
+      const logs = obsFailureLogs()
+      expect(logs).toHaveLength(1)
+      const payload = JSON.stringify(logs[0])
+      expect(payload).toContain('errorName')
+      expect(payload).not.toContain('SYNTHETIC-TEXT-7Q3') // doc text / error message must not leak
+      expect(payload).not.toContain('Open balance with remit-to stub')
+    },
+  )
 
   it('6b. a synchronous failure while building the record (e.g. a throwing getter in the stubbed model output path) never fails the handler', async () => {
     // Make the doc client throw synchronously on the decision write (not a rejected promise).
@@ -514,7 +570,13 @@ describe('F1 (negative): paths that must NOT write a decision', () => {
       documentId: DOC_ID,
       tenantId: 'bdk',
       recordedAt: '2026-01-01T00:00:00.000Z',
-      intent: { financialIntent: 'bill', referencedInvoiceNumbers: [], intentConfidence: 'high', intentRationale: 'old', source: 'model' },
+      intent: {
+        financialIntent: 'bill',
+        referencedInvoiceNumbers: [],
+        intentConfidence: 'high',
+        intentRationale: 'old',
+        source: 'model',
+      },
     }
     const table = setup({
       seed: [
@@ -682,13 +744,22 @@ describe('F1 regression guards: state item, GSI and Scan filter are untouched (D
 
     const state = table.get(DECISION_PK, 'state')!
     expect(state.status).toBe('submitted')
-    for (const k of ['intent', 'decidedBy', 'overrides', 'llm', 'ledger', 'humanActions', 'recordedAt']) {
+    for (const k of [
+      'intent',
+      'decidedBy',
+      'overrides',
+      'llm',
+      'ledger',
+      'humanActions',
+      'recordedAt',
+    ]) {
       expect(state).not.toHaveProperty(k)
     }
     // and the decision item is the only new item for this document
-    expect(
-      [...table.store.keys()].filter((k) => k.startsWith(`${DECISION_PK}|`)).sort(),
-    ).toEqual([`${DECISION_PK}|decision`, `${DECISION_PK}|state`])
+    expect([...table.store.keys()].filter((k) => k.startsWith(`${DECISION_PK}|`)).sort()).toEqual([
+      `${DECISION_PK}|decision`,
+      `${DECISION_PK}|state`,
+    ])
   })
 })
 
