@@ -14,21 +14,23 @@
  * directly cannot see it.
  *
  * Safety: DynamoDB, S3, EventBridge, Bedrock and QBO (global.fetch) are all stubbed; any fetch to a
- * host other than the two stub hosts throws, and every test asserts no such request was attempted.
- * All text is synthetic.
+ * host other than the two stub hosts throws, and every case asserts none was attempted (fetch calls
+ * to any other host are recorded before the throw). All text is synthetic. This eval is stubs-only;
+ * the model is never called for real here.
  *
- * Optional real-Bedrock mode: see the gated block at the bottom of this file.
+ * A booked case must make exactly one POST /purchases and one POST /purchases/{id}/attachments
+ * (the PDF attach path runs against a stubbed original.pdf). Any other outcome makes neither.
  */
-import { readFileSync, existsSync } from 'fs'
-import { join } from 'path'
 import {
   DETAIL,
   FakeTable,
   Item,
+  attachmentPosts,
   bedrockMock,
   fetchCalls,
   installHarnessHooks,
   invoke,
+  purchasePostCalls,
   purchasePosts,
   s3Mock,
   setup,
@@ -40,6 +42,7 @@ import type { EvalCase } from './fixtures/types'
 
 installHarnessHooks()
 
+const SEEDED_PURCHASE_ID = 'SYN-PRIOR-PURCHASE'
 const STUB_HOSTS = ['https://qbo-service.test', 'https://cognito.test']
 
 type Observed = { action: string; reason?: string }
@@ -49,6 +52,9 @@ interface CaseResult {
   expected: Observed
   observed: Observed
   posts: number
+  attachments: number
+  /** Line count of the QBO purchase POST body, when one was made. */
+  lines?: number
   badHosts: string[]
   match: boolean
 }
@@ -80,18 +86,20 @@ const detailOf = (c: EvalCase): Record<string, unknown> => ({
   documentDate: c.documentDate,
   amounts: [money(c.storedAmount)],
   extractedTextUri: `s3://eval-bucket/${c.id}/extracted.txt`,
-  originalUri: undefined,
+  // The canonical detail carries its own originalUri; point it at this case's synthetic PDF.
+  originalUri: `s3://eval-bucket/${c.id}/original.pdf`,
 })
 
 /** Stub Bedrock: the intent call gets the fixture output; the line-item extraction call (catalog_reconcile) a plain total. */
-const stubBedrock = (c: EvalCase) => {
-  const intent = typeof c.modelOutput === 'string' ? c.modelOutput : JSON.stringify(c.modelOutput)
-  const extraction = JSON.stringify({
+const stubBedrock = (c: EvalCase, modelOutput: EvalCase['modelOutput'] = c.modelOutput) => {
+  const intent = typeof modelOutput === 'string' ? modelOutput : JSON.stringify(modelOutput)
+  const out = c.extractionOutput ?? {
     grandTotal: c.storedAmount,
     tax: 0,
     deliveryFee: 0,
     nonFoodItems: [],
-  })
+  }
+  const extraction = typeof out === 'string' ? out : JSON.stringify(out)
   bedrockMock.on(InvokeModelCommand).callsFake((input: { body: string }) => {
     const isIntent = 'system' in JSON.parse(input.body)
     const text = isIntent ? intent : extraction
@@ -116,7 +124,8 @@ const observe = (table: FakeTable, docId: string): Observed => {
       : { action: `submitted_posts_${purchasePosts()}` }
   }
   if (status === 'skipped') {
-    if (failure.startsWith('Duplicate of QBO purchase')) return { action: 'skip_duplicate' }
+    const dup = failure.match(/^Duplicate of QBO purchase (.+)$/)
+    if (dup) return { action: 'skip_duplicate', reason: dup[1] }
     const m = failure.match(/^Informational \((.+)\)/)
     if (m) return { action: 'informational', reason: m[1] }
     return { action: 'skipped_other', reason: failure }
@@ -129,57 +138,78 @@ const observe = (table: FakeTable, docId: string): Observed => {
   return { action: `status_${status}`, reason: failure || errs[0]?.reason }
 }
 
-/** Run one case through the real handler. `ruleKeyOverride` seeds the rule under a different key. */
-export const runCase = async (
-  c: EvalCase,
-  ruleKeyOverride?: string,
-  realModel = false,
-): Promise<CaseResult> => {
+/** The outcome the end-to-end run must show: the post-rules outcome if the case declares one. */
+const expectedOf = (c: EvalCase): Observed & { lines?: number } => {
+  const f = c.expected.final
+  if (f) return { action: f.action, reason: f.reason, lines: f.lines }
+  return {
+    action: c.expected.action,
+    // A duplicate must point at the purchase the case seeded.
+    reason: c.expected.action === 'skip_duplicate' ? SEEDED_PURCHASE_ID : c.expected.reason,
+  }
+}
+
+interface RunOptions {
+  /** Seed the rule under this key instead of the one the fixture declares. */
+  ruleKeyOverride?: string
+  /** Replace the stubbed intent-call model output. */
+  modelOutput?: EvalCase['modelOutput']
+}
+
+/** Run one case through the real handler. */
+const runCase = async (c: EvalCase, opts: RunOptions = {}): Promise<CaseResult> => {
   // Fresh stubs per case (the harness hook only resets between tests).
   s3Mock.reset()
-  if (!realModel) {
-    bedrockMock.reset()
-    stubBedrock(c)
-  }
+  bedrockMock.reset()
+  stubBedrock(c, opts.modelOutput)
   const table = setup({
-    rule: ruleItem(c, ruleKeyOverride),
+    rule: ruleItem(c, opts.ruleKeyOverride),
     seed: (c.bookedChargeKeys ?? []).map((k) => ({
       pk: k,
       sk: 'marker',
-      qboPurchaseId: 'SYN-PRIOR-PURCHASE',
+      qboPurchaseId: SEEDED_PURCHASE_ID,
     })),
     text: c.extractedText,
   })
-  s3Mock.on(GetObjectCommand).resolves({
-    Body: { transformToString: async () => c.extractedText },
+  // The source PDF the attach path downloads (detail.originalUri).
+  s3Mock.on(GetObjectCommand, { Key: `${c.id}/original.pdf` }).resolves({
+    Body: { transformToByteArray: async () => new TextEncoder().encode('%PDF-SYNTHETIC') },
   } as never)
   fetchCalls.length = 0
 
   await invoke(detailOf(c))
 
   const observed = observe(table, docIdOf(c))
-  const expected: Observed = { action: c.expected.action, reason: c.expected.reason }
+  const exp = expectedOf(c)
   const badHosts = fetchCalls
     .map((f) => f.url)
     .filter((u) => !STUB_HOSTS.some((h) => u.startsWith(h)))
   const posts = purchasePosts()
+  const attachments = attachmentPosts()
+  const body = purchasePostCalls()[0]?.body
+  const lines = body ? (JSON.parse(body).lines as unknown[] | undefined)?.length : undefined
+  const booked = exp.action === 'book'
   return {
     id: c.id,
     vendor: c.vendorName,
-    expected,
+    expected: { action: exp.action, reason: exp.reason },
     observed,
     posts,
+    attachments,
+    lines,
     badHosts,
     match:
-      observed.action === expected.action &&
-      (expected.reason === undefined || observed.reason === expected.reason) &&
-      posts === (expected.action === 'book' ? 1 : 0) &&
+      observed.action === exp.action &&
+      observed.reason === exp.reason &&
+      posts === (booked ? 1 : 0) &&
+      attachments === (booked ? 1 : 0) &&
+      (exp.lines === undefined || lines === exp.lines) &&
       badHosts.length === 0,
   }
 }
 
 /** Per-vendor roll-up of case results. */
-export const vendorReport = (results: CaseResult[]) => {
+const vendorReport = (results: CaseResult[]) => {
   const out: Record<
     string,
     { cases: number; booked: number; skipped: number; review: number; mismatches: number }
@@ -201,7 +231,7 @@ const describeMismatches = (rs: CaseResult[]) =>
     .filter((r) => !r.match)
     .map(
       (r) =>
-        `${r.id}: expected ${JSON.stringify(r.expected)} observed ${JSON.stringify(r.observed)} posts=${r.posts}${
+        `${r.id}: expected ${JSON.stringify(r.expected)} observed ${JSON.stringify(r.observed)} posts=${r.posts} attachments=${r.attachments}${
           r.badHosts.length ? ` BAD HOSTS ${r.badHosts.join(',')}` : ''
         }`,
     )
@@ -216,28 +246,41 @@ describe('e2e eval: real handler, real rule lookup, QBO stubbed', () => {
     expect(describeMismatches([r])).toEqual([])
   })
 
-  afterAll(() => {
-    // One JSON line per vendor.
+  it('every case ran once and the per-vendor report has zero mismatches', () => {
+    const report = vendorReport(results)
     // eslint-disable-next-line no-console
-    console.log(`E2E EVAL PER-VENDOR ${JSON.stringify(vendorReport(results))}`)
+    console.log(`E2E EVAL PER-VENDOR ${JSON.stringify(report)}`)
+    expect(results.map((r) => r.id)).toEqual(EVAL_CASES.map((c) => c.id))
+    expect(Object.values(report).reduce((n, v) => n + v.cases, 0)).toBe(EVAL_CASES.length)
+    expect(Object.values(report).reduce((n, v) => n + v.mismatches, 0)).toBe(0)
   })
 
-  it('per-vendor report has zero mismatches', async () => {
-    const all: CaseResult[] = []
-    for (const c of EVAL_CASES) all.push(await runCase(c))
-    const report = vendorReport(all)
-    expect(Object.values(report).reduce((n, v) => n + v.mismatches, 0)).toBe(0)
-    expect(Object.values(report).reduce((n, v) => n + v.cases, 0)).toBe(EVAL_CASES.length)
-  }, 60000)
+  it('booked cases made exactly one purchase POST and one attachment POST; the rest made none', () => {
+    for (const r of results) {
+      const booked = r.observed.action === 'book'
+      expect({ id: r.id, posts: r.posts, attachments: r.attachments }).toEqual({
+        id: r.id,
+        posts: booked ? 1 : 0,
+        attachments: booked ? 1 : 0,
+      })
+    }
+  })
+
+  it('every non-book expected outcome that carries a reason declares it', () => {
+    const missing = EVAL_CASES.filter((c) => {
+      const e = expectedOf(c)
+      return e.action !== 'book' && e.action !== 'skip_duplicate' && e.reason === undefined
+    }).map((c) => c.id)
+    expect(missing).toEqual([])
+  })
 })
 
-describe('e2e eval can fail (negative real-path case)', () => {
-  const rd = EVAL_CASES.find(
-    (c) => c.id === 'restaurant-depot-multiline-positive-total',
-  ) as EvalCase
+describe('e2e eval can fail (negative real-path cases)', () => {
+  const byId = (id: string) => EVAL_CASES.find((c) => c.id === id) as EvalCase
+  const rd = byId('restaurant-depot-multiline-positive-total')
 
   it('rule stored under a non-slug key (the old bug shape): handler misses it, falls to new_vendor, eval reports a mismatch', async () => {
-    const r = await runCase(rd, `RULE#${rd.vendorName}`) // 'RULE#Restaurant Depot', not the slug
+    const r = await runCase(rd, { ruleKeyOverride: `RULE#${rd.vendorName}` }) // not the slug
     expect(r.match).toBe(false)
     expect(r.observed.action).toBe('needs_input:new_vendor')
     expect(r.posts).toBe(0)
@@ -246,36 +289,25 @@ describe('e2e eval can fail (negative real-path case)', () => {
     expect(describeMismatches([r])[0]).toContain('restaurant-depot-multiline-positive-total')
   })
 
-  it('the same case with the rule at the declared slug key matches', async () => {
+  it('wrong model outcome: a book case whose model says receipt does not book, and the eval reports a mismatch', async () => {
+    const r = await runCase(rd, {
+      modelOutput: {
+        financialIntent: 'receipt',
+        invoiceNumber: 'INV-1001',
+        referencedInvoiceNumbers: [],
+        intentConfidence: 'high',
+        intentRationale: 'Paid receipt.',
+      },
+    })
+    expect(r.match).toBe(false)
+    expect(r.observed.action).not.toBe('book')
+    expect(r.posts).toBe(0)
+    expect(r.attachments).toBe(0)
+    expect(vendorReport([r])['Restaurant Depot'].mismatches).toBe(1)
+    expect(describeMismatches([r])[0]).toContain('restaurant-depot-multiline-positive-total')
+  })
+
+  it('the same case with the rule at the declared slug key and the real model label matches', async () => {
     expect((await runCase(rd)).match).toBe(true)
   })
-})
-
-// ── Optional real-Bedrock mode ───────────────────────────────────────────────────────────────
-// OFF by default and skipped in CI. Needs EVAL_REAL_BEDROCK=1 and EVAL_FIXTURE_DIR, a PRIVATE
-// directory (outside every repo) holding `{caseId}.txt` real document texts. Only the model call is
-// real; DynamoDB, S3, EventBridge and QBO stay stubbed, and QBO is never called.
-// MUST run with BETA account credentials only, never Prod. Never commit the fixture directory.
-const REAL = process.env.EVAL_REAL_BEDROCK === '1' && !!process.env.EVAL_FIXTURE_DIR
-const realDescribe = REAL && !process.env.CI ? describe : describe.skip
-
-realDescribe('e2e eval: REAL Bedrock (Beta credentials only; never QBO)', () => {
-  it('refuses Prod-looking credentials', () => {
-    expect(`${process.env.AWS_PROFILE ?? ''}`).not.toMatch(/prod/i)
-  })
-
-  it('model-driven outcomes match labels, per vendor', async () => {
-    const dir = process.env.EVAL_FIXTURE_DIR as string
-    const all: CaseResult[] = []
-    for (const c of EVAL_CASES) {
-      const file = join(dir, `${c.id}.txt`)
-      if (!existsSync(file)) continue
-      const text = readFileSync(file, 'utf-8')
-      bedrockMock.restore() // hand the model call back to the real Bedrock client
-      all.push(await runCase({ ...c, extractedText: text }, undefined, true))
-    }
-    // eslint-disable-next-line no-console
-    console.log(`E2E EVAL REAL-BEDROCK PER-VENDOR ${JSON.stringify(vendorReport(all))}`)
-    expect(describeMismatches(all)).toEqual([])
-  }, 300000)
 })

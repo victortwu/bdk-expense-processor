@@ -111,6 +111,8 @@ export const bill = (over: Record<string, unknown> = {}) => ({
 export interface FetchCall {
   url: string
   method?: string
+  /** Request body as sent (string), when there was one. */
+  body?: string
   /** How many DynamoDB commands had been issued when this call happened (for ordering). */
   ddbCallsBefore: number
 }
@@ -124,18 +126,35 @@ export const installFetch = () => {
     json: async () => body,
     text: async () => JSON.stringify(body),
   })
-  global.fetch = jest.fn(async (input: unknown, init?: { method?: string }) => {
+  global.fetch = jest.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
     const url = String(input)
-    fetchCalls.push({ url, method: init?.method, ddbCallsBefore: ddbMock.calls().length })
+    fetchCalls.push({
+      url,
+      method: init?.method,
+      body: typeof init?.body === 'string' ? init.body : undefined,
+      ddbCallsBefore: ddbMock.calls().length,
+    })
     if (url.includes('/oauth2/token'))
       return ok({ access_token: 't', expires_in: 3600, token_type: 'Bearer' })
+    if (/\/purchases\/[^/]+\/attachments$/.test(url)) return ok({ id: 'ATT-1' })
     if (url.includes('/purchases')) return ok({ id: 'P-100', docNumber: 'DOC-100' })
     throw new Error(`UNSTUBBED fetch to ${url} (tests must never reach a real service)`)
   }) as unknown as typeof fetch
 }
 
-export const purchasePosts = () =>
-  fetchCalls.filter((c) => c.url.includes('/purchases') && c.method === 'POST').length
+const pathOf = (url: string) => url.replace(/^https?:\/\/[^/]+/, '').split('?')[0]
+
+/** POSTs to the purchases collection only (a booking). Attachment POSTs are NOT bookings. */
+export const purchasePostCalls = () =>
+  fetchCalls.filter((c) => c.method === 'POST' && pathOf(c.url) === '/purchases')
+
+export const purchasePosts = () => purchasePostCalls().length
+
+/** POSTs to /purchases/{id}/attachments. */
+export const attachmentPosts = () =>
+  fetchCalls.filter(
+    (c) => c.method === 'POST' && /^\/purchases\/[^/]+\/attachments$/.test(pathOf(c.url)),
+  ).length
 
 // ── table + S3 ──
 export const setup = (
