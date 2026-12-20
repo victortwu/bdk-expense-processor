@@ -15,6 +15,12 @@ export const docKey = (documentId: string): TableKey => ({
   sk: 'state',
 })
 
+/** Observability record, kept off the state item so list, stats and the ByStatus GSI never see it. */
+export const decisionKey = (documentId: string): TableKey => ({
+  pk: `${DOC_PREFIX}${documentId}`,
+  sk: 'decision',
+})
+
 /**
  * Rule keys are slugs: lowercase, runs of whitespace/underscores/hyphens → one hyphen, edge
  * hyphens stripped. 'Restaurant Depot' and 'restaurant-depot' share `RULE#restaurant-depot`.
