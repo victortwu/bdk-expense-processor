@@ -1,196 +1,66 @@
 /**
- * F1 (bdk-expense-processor#16, REQ-OBS-1) — RED-phase tests.
- * Store the Stage-2 intent result on a separate `{pk: DOC#id, sk: 'decision'}` item.
+ * F1 (bdk-expense-processor#16, REQ-OBS-1): the Stage-2 intent result is stored on a separate
+ * `{pk: DOC#id, sk: 'decision'}` item, written best-effort after the booking path.
  *
- * Drives the REAL SQS handler on the real path:
- *   Parsely detail.vendorName -> ruleKey slug -> RULE# item (in-memory table) -> REAL classifyIntent +
- *   parseIntentResponse (Bedrock stubbed at the BedrockRuntimeClient boundary) -> REAL decideBooking
- *   -> book / skip / review.
- * Boundaries stubbed: DynamoDB (fakeTable), S3, EventBridge (aws-sdk-client-mock), Bedrock, and
- * QBO via global.fetch (any URL that is not explicitly stubbed THROWS). No real AWS / QBO / Bedrock.
- * All text below is synthetic.
+ * Drives the REAL SQS handler on the real path (see test/helpers/handlerHarness.ts): Parsely detail
+ * -> vendor rule -> REAL classifyIntent + parseIntentResponse (Bedrock stubbed at the client) -> REAL
+ * decideBooking -> book / skip / review. QBO is a global.fetch stub that throws on any unstubbed URL.
+ * All text is synthetic.
  *
- * Contract (spec .kiro/specs/expense-observability/spec.md sections 0-3, D1/D2/D3/D5/D6).
+ * Contract (spec .kiro/specs/expense-observability/spec.md sections 0-3, D1/D2/D3/D5/D6):
+ * - the decision write is bounded by `safely` (default 2000 ms, then WARN errorName
+ *   'ObservabilityTimeout') and can never change the booking, the state, the markers or the
+ *   handler's outcome;
+ * - nothing is stored for runs with no intent snapshot (vendor not found, non-financial).
  */
-import { mockClient } from 'aws-sdk-client-mock'
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+
 import {
-  DynamoDBDocumentClient,
+  DETAIL,
+  DOC_ID,
+  DOC_PK,
+  RULE,
+  VENDOR_ID,
+  ddbMock,
+  ebMock,
+  bedrockMock,
+  installHarnessHooks,
+  resetMocks,
+  setup,
+  stateItem,
+  invoke,
+  modelSays,
+  bill,
+  purchasePosts,
+  decisionItem,
+  decisionUpdates,
+  runFingerprint,
+  timeline,
+  obsFailureLogs,
   PutCommand,
   UpdateCommand,
   GetCommand,
-} from '@aws-sdk/lib-dynamodb'
-import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge'
-import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3'
-import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime'
-import type { SQSEvent, Context } from 'aws-lambda'
+  PutEventsCommand,
+  InvokeModelCommand,
+  type FakeTable,
+  type Item,
+} from '../helpers/handlerHarness'
+import { decisionKey } from '../../lambdas/shared/keys'
+import { safely } from '../../lambdas/shared/utils/safely'
+import { recordDecision, toIntentSnapshot } from '../../lambdas/shared/expense/decisionRecord'
 
-process.env.TABLE_NAME = 'test-expense-table'
-process.env.PROCESSED_BUCKET = 'test-processed-bucket'
-process.env.QBO_SERVICE_URL = 'https://qbo-service.test'
-process.env.COGNITO_TOKEN_URL = 'https://cognito.test/oauth2/token'
-process.env.MACHINE_CLIENT_ID = 'test-client-id'
-process.env.MACHINE_CLIENT_SECRET = 'test-client-secret'
-
-import * as keys from '../../lambdas/shared/keys'
-import { handler } from '../../lambdas/event-handler/index'
-import { logger } from '../../lambdas/shared/utils/logger'
-import { installFakeTable } from '../helpers/fakeTable'
-import { CANONICAL_DOCUMENT_PROCESSED_DETAIL } from '../fixtures/documentProcessedEvent.contract'
-
-type Item = Record<string, unknown>
-
-const ddbMock = mockClient(DynamoDBDocumentClient)
-const ebMock = mockClient(EventBridgeClient)
-const s3Mock = mockClient(S3Client)
-const bedrockMock = mockClient(BedrockRuntimeClient)
-
-// `decisionKey` does not exist yet (RED). Reach it through the namespace so a missing export is an
-// assertion failure in the contract test below, not a compile error that hides every other test.
-const decisionKeyFn = (
-  keys as unknown as { decisionKey?: (id: string) => { pk: string; sk: string } }
-).decisionKey
-
-const DOC_ID = CANONICAL_DOCUMENT_PROCESSED_DETAIL.documentId
-const DECISION_PK = `DOC#${DOC_ID}`
-const VENDOR_ID = '55'
-const BILL_TEXT = 'SYNTHETIC-TEXT-7Q3 Invoice #INV-1001 Status: Open Balance $475.65'
-
-const RULE: Item = {
-  pk: 'RULE#franz-bakery',
-  sk: 'v0',
-  ruleType: 'amount_range',
-  config: { min: 1, max: 100000 },
-  qboVendorRef: { value: VENDOR_ID, name: 'Franz Bakery' },
-  defaultExpenseAccountRef: { value: '80', name: 'Cost of Goods Sold' },
-  autoSubmit: true,
-}
-
-const sqsEvent = (detail: Record<string, unknown>): SQSEvent =>
-  ({
-    Records: [
-      {
-        messageId: 'm1',
-        receiptHandle: 'r1',
-        body: JSON.stringify({
-          source: 'parsely.processing',
-          'detail-type': 'DocumentProcessed',
-          detail,
-        }),
-        attributes: {},
-        messageAttributes: {},
-        md5OfBody: '',
-        eventSource: 'aws:sqs',
-        eventSourceARN: 'arn:aws:sqs:us-west-2:0:t',
-        awsRegion: 'us-west-2',
-      },
-    ],
-  }) as unknown as SQSEvent
-
-const invoke = (detail: Record<string, unknown> = CANONICAL_DOCUMENT_PROCESSED_DETAIL) =>
-  handler(sqsEvent(detail), {} as Context, () => {})
-
-/** Model output as the Bedrock Converse-style InvokeModel body the real classifyIntent decodes. */
-const modelSays = (modelJson: Record<string, unknown> | string) => {
-  const text = typeof modelJson === 'string' ? modelJson : JSON.stringify(modelJson)
-  bedrockMock.on(InvokeModelCommand).resolves({
-    body: new TextEncoder().encode(
-      JSON.stringify({ output: { message: { content: [{ text }] } } }),
-    ),
-  } as never)
-}
-
-const bill = (over: Record<string, unknown> = {}) => ({
-  financialIntent: 'bill',
-  invoiceNumber: 'INV-1001',
-  referencedInvoiceNumbers: [],
-  intentConfidence: 'high',
-  intentRationale: 'Open balance with remit-to stub',
-  ...over,
-})
-
-let fetchCalls: { url: string; method?: string }[] = []
-const installFetch = () => {
-  fetchCalls = []
-  const ok = (body: unknown) => ({
-    ok: true,
-    status: 200,
-    json: async () => body,
-    text: async () => JSON.stringify(body),
-  })
-  global.fetch = jest.fn(async (input: unknown, init?: { method?: string }) => {
-    const url = String(input)
-    fetchCalls.push({ url, method: init?.method })
-    if (url.includes('/oauth2/token'))
-      return ok({ access_token: 't', expires_in: 3600, token_type: 'Bearer' })
-    if (url.includes('/purchases')) return ok({ id: 'P-100', docNumber: 'DOC-100' })
-    throw new Error(`UNSTUBBED fetch to ${url} (tests must never reach a real service)`)
-  }) as unknown as typeof fetch
-}
-const purchasePosts = () =>
-  fetchCalls.filter((c) => c.url.includes('/purchases') && c.method === 'POST').length
-
-const setup = (opts: { seed?: Item[]; rule?: Item | null; text?: string | null } = {}) => {
-  const seed = [...(opts.seed ?? [])]
-  if (opts.rule !== null) seed.push(opts.rule ?? RULE)
-  const table = installFakeTable(ddbMock, seed)
-  s3Mock.on(GetObjectCommand).resolves({
-    Body: { transformToString: async () => opts.text ?? BILL_TEXT },
-  } as never)
-  return table
-}
-
-// ── logging capture ──
-let logSpies: jest.SpyInstance[] = []
-const obsFailureLogs = (): unknown[][] =>
-  logSpies.flatMap((s) => s.mock.calls).filter((c) => c[0] === 'Observability write failed')
-
-// ── DynamoDB call helpers ──
-const isDecisionUpdate = (c: { args: unknown[] }) =>
-  ((c.args[0] as { input: { Key?: { sk?: string } } }).input.Key?.sk ?? '') === 'decision'
-const decisionUpdates = () =>
-  ddbMock
-    .commandCalls(UpdateCommand)
-    .filter(isDecisionUpdate)
-    .map((c) => c.args[0].input)
-/** Every non-decision DynamoDB command, in order, with timestamps normalised. */
-const nonDecisionSequence = () =>
-  JSON.parse(
-    JSON.stringify(
-      ddbMock
-        .calls()
-        .filter((c) => !(c.args[0] instanceof UpdateCommand && isDecisionUpdate(c)))
-        .map((c) => ({
-          name: c.args[0].constructor.name,
-          input: (c.args[0] as { input: unknown }).input,
-        })),
-    ).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<ts>'),
-  )
-
-const decisionItem = (table: ReturnType<typeof installFakeTable>) =>
-  table.get(DECISION_PK, 'decision') as (Item & { intent?: Record<string, unknown> }) | undefined
+installHarnessHooks()
 
 const hasUndefinedDeep = (v: unknown): boolean =>
   v === undefined ||
   (Array.isArray(v) && v.some(hasUndefinedDeep)) ||
   (!!v && typeof v === 'object' && Object.values(v).some(hasUndefinedDeep))
 
-beforeEach(() => {
-  ddbMock.reset()
-  ebMock.reset()
-  ebMock.on(PutEventsCommand).resolves({})
-  s3Mock.reset()
-  bedrockMock.reset()
-  installFetch()
-  logSpies = (['debug', 'info', 'warn', 'error'] as const).map((l) =>
-    jest.spyOn(logger, l).mockImplementation(() => undefined),
-  )
-})
-afterEach(() => jest.restoreAllMocks())
+const decisionWrites = (): number => decisionUpdates().length
 
 describe('F1 contract: decisionKey', () => {
   it('shared/keys exports decisionKey(documentId) -> {pk: DOC#id, sk: "decision"}', () => {
-    expect(typeof decisionKeyFn).toBe('function')
-    expect(decisionKeyFn!(DOC_ID)).toEqual({ pk: DECISION_PK, sk: 'decision' })
+    expect(decisionKey(DOC_ID)).toEqual({ pk: DOC_PK, sk: 'decision' })
   })
 })
 
@@ -203,22 +73,23 @@ describe('F1 AC1: intent snapshot is stored (real classifyIntent, real decideBoo
 
     // booking unchanged
     expect(purchasePosts()).toBe(1)
-    expect(table.get(DECISION_PK, 'state')?.status).toBe('submitted')
+    expect(table.get(DOC_PK, 'state')?.status).toBe('submitted')
 
     // exactly one decision write, an UpdateCommand SET (never a Put) on the decision key
     const updates = decisionUpdates()
     expect(updates).toHaveLength(1)
     expect(updates[0].UpdateExpression).toMatch(/^SET /)
-    expect(updates[0].Key).toEqual({ pk: DECISION_PK, sk: 'decision' })
+    expect(updates[0].Key).toEqual({ pk: DOC_PK, sk: 'decision' })
     expect(
       ddbMock
         .commandCalls(PutCommand)
         .filter((c) => (c.args[0].input.Item as Item).sk === 'decision'),
     ).toHaveLength(0)
 
-    // issued AFTER the booking path (it is the last DynamoDB command of the record)
+    // it is the last DynamoDB command of the record
     const all = ddbMock.calls()
-    expect(isDecisionUpdate(all[all.length - 1] as never)).toBe(true)
+    const last = all[all.length - 1].args[0] as { input: { Key?: { sk?: string } } }
+    expect(last.input.Key?.sk).toBe('decision')
 
     const item = decisionItem(table)!
     expect(item).toBeDefined()
@@ -235,37 +106,45 @@ describe('F1 AC1: intent snapshot is stored (real classifyIntent, real decideBoo
     })
   })
 
-  it('1b. bill but rule amount out of range (needs_input from applyRules): decision still written, no POST', async () => {
-    const table = setup({ rule: { ...RULE, config: { min: 1, max: 10 } } })
-    modelSays(bill())
+  it.each([
+    [
+      '1b. rule amount out of range (needs_input from applyRules)',
+      { rule: { ...RULE, config: { min: 1, max: 10 } } },
+      {},
+      0,
+      'needs_input',
+    ],
+    [
+      '1c. autoSubmit:false (state stays ready)',
+      { rule: { ...RULE, autoSubmit: false } },
+      {},
+      0,
+      'ready',
+    ],
+    [
+      '1d. vendor slug path: free-text vendorName "Franz  Bakery" resolves RULE# via the slug',
+      {},
+      { vendorName: 'Franz  Bakery' },
+      1,
+      'submitted',
+    ],
+  ])(
+    '%s: decision written, booking as before',
+    async (_n, setupOpts, detailOver, posts, status) => {
+      const table = setup(setupOpts)
+      modelSays(bill())
 
-    await invoke()
+      await invoke({ ...DETAIL, ...detailOver })
 
-    expect(purchasePosts()).toBe(0)
-    expect(table.get(DECISION_PK, 'state')?.status).toBe('needs_input')
-    expect(decisionItem(table)?.intent).toMatchObject({ financialIntent: 'bill', source: 'model' })
-  })
-
-  it('1c. bill with autoSubmit:false (state stays ready): decision written, no POST', async () => {
-    const table = setup({ rule: { ...RULE, autoSubmit: false } })
-    modelSays(bill())
-
-    await invoke()
-
-    expect(purchasePosts()).toBe(0)
-    expect(table.get(DECISION_PK, 'state')?.status).toBe('ready')
-    expect(decisionItem(table)?.intent).toMatchObject({ financialIntent: 'bill', source: 'model' })
-  })
-
-  it('1d. vendor slug path: free-text vendorName "Franz Bakery" resolves RULE# via the slug and is booked', async () => {
-    const table = setup()
-    modelSays(bill())
-
-    await invoke({ ...CANONICAL_DOCUMENT_PROCESSED_DETAIL, vendorName: 'Franz  Bakery' })
-
-    expect(purchasePosts()).toBe(1)
-    expect(decisionItem(table)?.intent).toMatchObject({ financialIntent: 'bill', source: 'model' })
-  })
+      expect(purchasePosts()).toBe(posts)
+      expect(table.get(DOC_PK, 'state')?.status).toBe(status)
+      expect(decisionItem(table)?.intent).toMatchObject({
+        financialIntent: 'bill',
+        source: 'model',
+      })
+      expect(decisionWrites()).toBe(1)
+    },
+  )
 
   it.each([
     [
@@ -302,7 +181,11 @@ describe('F1 AC1: intent snapshot is stored (real classifyIntent, real decideBoo
       },
       'needs_input',
     ],
-    ['bill with medium->low confidence', { intentConfidence: 'low' }, 'needs_input'],
+    [
+      'bill with low confidence (below the medium floor)',
+      { intentConfidence: 'low' },
+      'needs_input',
+    ],
   ])('3. %s: snapshot stored, no QBO POST', async (_n, over, status) => {
     const table = setup()
     modelSays(bill(over))
@@ -310,15 +193,14 @@ describe('F1 AC1: intent snapshot is stored (real classifyIntent, real decideBoo
     await invoke()
 
     expect(purchasePosts()).toBe(0)
-    expect(table.get(DECISION_PK, 'state')?.status).toBe(status)
-    const intent = decisionItem(table)?.intent
-    expect(intent).toMatchObject({
+    expect(table.get(DOC_PK, 'state')?.status).toBe(status)
+    expect(decisionItem(table)?.intent).toMatchObject({
       financialIntent: bill(over).financialIntent,
       intentConfidence: bill(over).intentConfidence,
       intentRationale: bill(over).intentRationale,
       source: 'model',
     })
-    expect(decisionUpdates()).toHaveLength(1)
+    expect(decisionWrites()).toBe(1)
   })
 
   it('3b. receipt for an already-booked invoice (skip) stores the snapshot incl. referencedInvoiceNumbers', async () => {
@@ -335,7 +217,7 @@ describe('F1 AC1: intent snapshot is stored (real classifyIntent, real decideBoo
     await invoke()
 
     expect(purchasePosts()).toBe(0)
-    expect(table.get(DECISION_PK, 'state')?.status).toBe('skipped')
+    expect(table.get(DOC_PK, 'state')?.status).toBe('skipped')
     expect(decisionItem(table)?.intent).toMatchObject({
       financialIntent: 'receipt',
       referencedInvoiceNumbers: ['INV-A'],
@@ -358,6 +240,27 @@ describe('F1 AC1: intent snapshot is stored (real classifyIntent, real decideBoo
   })
 })
 
+describe('F1 AC1: ordering', () => {
+  it('3d. the decision write comes after the QBO POST and after the CHARGE# final-marker write', async () => {
+    setup()
+    modelSays(bill())
+
+    await invoke()
+
+    const tl = timeline()
+    const idx = (pred: (e: string) => boolean) => tl.findIndex(pred)
+    const postAt = idx((e) => e.startsWith('FETCH POST') && e.includes('/purchases'))
+    const marker = idx((e) => e.startsWith('PutCommand CHARGE#') && e.endsWith('+qboPurchaseId'))
+    const decision = idx((e) => e === `UpdateCommand ${DOC_PK}|decision`)
+
+    expect(postAt).toBeGreaterThanOrEqual(0)
+    expect(marker).toBeGreaterThan(postAt)
+    expect(decision).toBeGreaterThan(marker)
+    expect(tl.filter((e) => e.endsWith('|decision'))).toHaveLength(1)
+    expect(decision).toBe(tl.length - 1)
+  })
+})
+
 describe('F1 AC2: snapshot is BEFORE the noInvoiceNumber override (D5)', () => {
   it('2. noInvoiceNumber vendor: decision keeps FOOTER-123 and the reference; DOC# state invoiceNumber unset; books under AMT key', async () => {
     const table = setup({ rule: { ...RULE, noInvoiceNumber: true } })
@@ -366,7 +269,7 @@ describe('F1 AC2: snapshot is BEFORE the noInvoiceNumber override (D5)', () => {
     await invoke()
 
     expect(purchasePosts()).toBe(1)
-    const state = table.get(DECISION_PK, 'state')!
+    const state = table.get(DOC_PK, 'state')!
     expect(state.status).toBe('submitted')
     expect(state.invoiceNumber ?? undefined).toBeUndefined() // existing behaviour preserved (stored as null today)
     expect(decisionItem(table)?.intent).toMatchObject({
@@ -384,9 +287,8 @@ describe('F1: fallback and fail-safe sources', () => {
   it('4. no extractedTextUri: source=missing_extracted_text, Bedrock never called, needs_review', async () => {
     const table = setup()
     modelSays(bill()) // must NOT be used
-    const { extractedTextUri: _drop, ...noText } = CANONICAL_DOCUMENT_PROCESSED_DETAIL
 
-    await invoke(noText)
+    await invoke({ ...DETAIL, extractedTextUri: undefined })
 
     expect(bedrockMock.commandCalls(InvokeModelCommand)).toHaveLength(0)
     expect(purchasePosts()).toBe(0)
@@ -406,7 +308,7 @@ describe('F1: fallback and fail-safe sources', () => {
     await invoke()
 
     expect(purchasePosts()).toBe(0)
-    expect(table.get(DECISION_PK, 'state')?.status).toBe('needs_input')
+    expect(table.get(DOC_PK, 'state')?.status).toBe('needs_input')
     expect(decisionItem(table)?.intent).toMatchObject({
       financialIntent: 'unknown',
       intentConfidence: 'low',
@@ -427,22 +329,27 @@ describe('F1: fallback and fail-safe sources', () => {
   })
 })
 
-describe('F1 AC4 (mandatory negative): the decision write failing changes nothing else', () => {
+describe('F1 AC4 (mandatory negative): the decision write failing or hanging changes nothing else', () => {
+  /** Run A: the decision write succeeds. Everything else is compared against it. */
   const baseline = async () => {
     const table = setup()
     modelSays(bill())
     await invoke()
-    return {
-      seq: nonDecisionSequence(),
-      posts: purchasePosts(),
-      fetches: fetchCalls.map((c) => `${c.method ?? 'GET'} ${c.url}`),
-      state: JSON.stringify(table.get(DECISION_PK, 'state')).replace(
-        /\d{4}-\d\d-\d\dT[\d:.]+Z/g,
-        '<ts>',
-      ),
-      markers: [...table.store.keys()].filter((k) => k.includes('|marker')),
-      events: ebMock.commandCalls(PutEventsCommand).length,
-    }
+    expect(purchasePosts()).toBe(1)
+    expect(decisionWrites()).toBe(1)
+    return runFingerprint(table)
+  }
+
+  const expectSameAsBaseline = (a: ReturnType<typeof runFingerprint>, table: FakeTable) => {
+    const b = runFingerprint(table)
+    expect(b.counts).toEqual(a.counts) // per command type: Get/Put/Update/Delete, fetch, PutEvents, InvokeModel
+    expect(b.fetches).toEqual(a.fetches)
+    expect(b.seq).toEqual(a.seq)
+    expect(b.state).toBe(a.state)
+    expect(b.markers).toEqual(a.markers)
+    expect(b.posts).toBe(1)
+    expect(b.events).toBe(a.events)
+    expect(table.get(DOC_PK, 'decision')).toBeUndefined()
   }
 
   const ccf = () =>
@@ -451,55 +358,43 @@ describe('F1 AC4 (mandatory negative): the decision write failing changes nothin
     })
 
   it.each([
-    ['generic Error', () => new Error('ddb exploded: SYNTHETIC-TEXT-7Q3')],
-    ['ConditionalCheckFailedException', ccf],
+    ['generic Error', () => new Error('ddb exploded: SYNTHETIC-TEXT-7Q3'), 'Error'],
+    ['ConditionalCheckFailedException', ccf, 'ConditionalCheckFailedException'],
     [
       'ProvisionedThroughputExceededException',
       () =>
         Object.assign(new Error('slow down'), { name: 'ProvisionedThroughputExceededException' }),
+      'ProvisionedThroughputExceededException',
     ],
   ])(
-    '6. decision UpdateCommand rejects with %s: handler resolves, booking+state+marker identical, logged once',
-    async (_n, mkErr) => {
-      // run A: decision write succeeds
+    '6. decision UpdateCommand rejects with %s: handler resolves, result identical to a run where the decision write succeeds, logged once',
+    async (_n, mkErr, errorName) => {
       const a = await baseline()
-      expect(a.posts).toBe(1)
-      expect(decisionUpdates()).toHaveLength(1) // (RED: no decision write exists yet)
 
-      // run B: identical input, decision write rejects
-      beforeEachReset()
+      resetMocks()
       const table = setup()
       modelSays(bill())
       ddbMock.on(UpdateCommand, { Key: { sk: 'decision' } }).rejects(mkErr())
 
       await expect(invoke()).resolves.toBeUndefined() // SQS acks
 
-      expect(decisionUpdates().length).toBeGreaterThanOrEqual(1) // it was attempted
-      expect(purchasePosts()).toBe(1)
-      expect(fetchCalls.map((c) => `${c.method ?? 'GET'} ${c.url}`)).toEqual(a.fetches)
-      expect(nonDecisionSequence()).toEqual(a.seq)
-      expect(
-        JSON.stringify(table.get(DECISION_PK, 'state')).replace(
-          /\d{4}-\d\d-\d\dT[\d:.]+Z/g,
-          '<ts>',
-        ),
-      ).toBe(a.state)
-      expect([...table.store.keys()].filter((k) => k.includes('|marker'))).toEqual(a.markers)
-      expect(ebMock.commandCalls(PutEventsCommand)).toHaveLength(a.events)
-      expect(table.get(DECISION_PK, 'decision')).toBeUndefined()
+      expect(decisionWrites()).toBeGreaterThanOrEqual(1) // it was attempted
+      expectSameAsBaseline(a, table)
 
       // logged exactly once, with errorName, never document text
       const logs = obsFailureLogs()
       expect(logs).toHaveLength(1)
+      expect(logs[0][1]).toEqual({ errorName })
       const payload = JSON.stringify(logs[0])
-      expect(payload).toContain('errorName')
       expect(payload).not.toContain('SYNTHETIC-TEXT-7Q3') // doc text / error message must not leak
       expect(payload).not.toContain('Open balance with remit-to stub')
     },
   )
 
-  it('6b. a synchronous failure while building the record (e.g. a throwing getter in the stubbed model output path) never fails the handler', async () => {
-    // Make the doc client throw synchronously on the decision write (not a rejected promise).
+  it('6b. the DynamoDB client throwing SYNCHRONOUSLY from send on the decision write never fails the handler', async () => {
+    const a = await baseline()
+
+    resetMocks()
     const table = setup()
     modelSays(bill())
     ddbMock.on(UpdateCommand, { Key: { sk: 'decision' } }).callsFake(() => {
@@ -508,64 +403,195 @@ describe('F1 AC4 (mandatory negative): the decision write failing changes nothin
 
     await expect(invoke()).resolves.toBeUndefined()
 
-    expect(purchasePosts()).toBe(1)
-    expect(table.get(DECISION_PK, 'state')?.status).toBe('submitted')
-    expect(obsFailureLogs()).toHaveLength(1)
+    expectSameAsBaseline(a, table)
+    expect(table.get(DOC_PK, 'state')?.status).toBe('submitted')
+    const logs = obsFailureLogs()
+    expect(logs).toHaveLength(1)
+    expect(logs[0][1]).toEqual({ errorName: 'TypeError' })
   })
 
-  it('6c. on a non-booking outcome (receipt) a failing decision write also leaves state + notifications unchanged', async () => {
+  it('6c. on a non-booking outcome (unknown/low) a failing decision write also leaves state + notifications unchanged', async () => {
     const table = setup()
     modelSays(bill({ financialIntent: 'unknown', intentConfidence: 'low' }))
     ddbMock.on(UpdateCommand, { Key: { sk: 'decision' } }).rejects(new Error('boom'))
 
     await expect(invoke()).resolves.toBeUndefined()
 
-    expect(table.get(DECISION_PK, 'state')?.status).toBe('needs_input')
+    expect(table.get(DOC_PK, 'state')?.status).toBe('needs_input')
     expect(ebMock.commandCalls(PutEventsCommand)).toHaveLength(1) // pick_expense_account alert still sent
     expect(obsFailureLogs()).toHaveLength(1)
   })
+
+  it('6d. a decision write that NEVER settles: after 2000 ms the handler resolves with an identical result and a WARN ObservabilityTimeout', async () => {
+    const a = await baseline()
+
+    resetMocks()
+    const table = setup()
+    modelSays(bill())
+    ddbMock
+      .on(UpdateCommand, { Key: { sk: 'decision' } })
+      .callsFake(() => new Promise<never>(() => undefined))
+
+    // Only timers are faked: promises and the stubs run normally.
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+    let settled = false
+    const run = invoke().then(() => {
+      settled = true
+    })
+
+    await jest.advanceTimersByTimeAsync(0)
+    expect(decisionWrites()).toBe(1) // the write was issued and is hanging
+    expect(settled).toBe(false)
+    expect(obsFailureLogs()).toHaveLength(0)
+
+    await jest.advanceTimersByTimeAsync(2000)
+    expect(settled).toBe(true) // the 2000 ms default bound released the handler
+    await run
+
+    expectSameAsBaseline(a, table)
+    const logs = obsFailureLogs()
+    expect(logs).toHaveLength(1)
+    expect(logs[0][1]).toEqual({ errorName: 'ObservabilityTimeout' })
+  })
+
+  it('6e. a rejected EventBridge PutEvents is swallowed by emitNotification: handler resolves and the decision is still written', async () => {
+    const table = setup()
+    modelSays(bill({ financialIntent: 'unknown', intentConfidence: 'low' }))
+    ebMock.on(PutEventsCommand).rejects(new Error('eb down'))
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    await expect(invoke()).resolves.toBeUndefined()
+
+    expect(consoleError).toHaveBeenCalled()
+    expect(table.get(DOC_PK, 'state')?.status).toBe('needs_input')
+    expect(decisionWrites()).toBe(1)
+    expect(decisionItem(table)?.intent).toMatchObject({ financialIntent: 'unknown' })
+  })
+
+  describe('original error wins: when the record already fails after the state was committed, the decision write failing must not replace the error', () => {
+    it('7. in-flight reservation by another document: rejects with exactly the retry error; decision write attempted and also rejected', async () => {
+      const table = setup({
+        seed: [
+          {
+            pk: `CHARGE#${VENDOR_ID}#INV#INV-1001`,
+            sk: 'marker',
+            documentId: 'SOME-OTHER-DOC',
+            reservedAt: new Date().toISOString(), // fresh reservation, no qboPurchaseId
+          },
+        ],
+      })
+      modelSays(bill())
+      ddbMock.on(UpdateCommand, { Key: { sk: 'decision' } }).rejects(new Error('decision ddb down'))
+
+      await expect(invoke()).rejects.toThrow(
+        new Error('Charge reserved by another in-flight booking; retrying'),
+      )
+      await expect(invoke()).rejects.toMatchObject({
+        message: 'Charge reserved by another in-flight booking; retrying',
+      })
+
+      expect(purchasePosts()).toBe(0)
+      expect(table.get(DOC_PK, 'state')?.status).toBe('ready') // state was committed before the throw
+      expect(decisionWrites()).toBeGreaterThanOrEqual(1) // attempted
+      expect(table.get(DOC_PK, 'decision')).toBeUndefined()
+      expect(obsFailureLogs().length).toBeGreaterThanOrEqual(1)
+    })
+
+    it('7b. a DynamoDB read failure on the booking path (CHARGE# marker read after the state write): rejects with that exact error', async () => {
+      const table = setup()
+      modelSays(bill())
+      const readErr = new Error('marker read down')
+      // The intent gate reads markers BEFORE the state exists (fine); the booking path reads after.
+      ddbMock.on(GetCommand, { Key: { sk: 'marker' } }).callsFake(async () => {
+        if (table.get(DOC_PK, 'state')) throw readErr
+        return {}
+      })
+      ddbMock.on(UpdateCommand, { Key: { sk: 'decision' } }).rejects(new Error('decision ddb down'))
+
+      await expect(invoke()).rejects.toBe(readErr)
+
+      expect(purchasePosts()).toBe(0)
+      expect(table.get(DOC_PK, 'state')).toBeDefined()
+      expect(decisionWrites()).toBeGreaterThanOrEqual(1) // attempted
+      expect(table.get(DOC_PK, 'decision')).toBeUndefined()
+    })
+  })
 })
 
-/** Reset mocks between the two runs inside one test (same effect as beforeEach). */
-const beforeEachReset = () => {
-  ddbMock.reset()
-  ebMock.reset()
-  ebMock.on(PutEventsCommand).resolves({})
-  s3Mock.reset()
-  bedrockMock.reset()
-  installFetch()
-  for (const s of logSpies) s.mockClear()
-}
+describe('F1: safely and the snapshot builder under poisoned input (handler-side path, unit level)', () => {
+  const ids = { documentId: DOC_ID, tenantId: 'bdk', recordedAt: '2026-01-01T00:00:00.000Z' }
+  const ok = {
+    financialIntent: 'bill',
+    referencedInvoiceNumbers: [] as string[],
+    intentConfidence: 'high',
+    intentRationale: 'r',
+  }
+
+  it.each([
+    ['referencedInvoiceNumbers: null', { ...ok, referencedInvoiceNumbers: null }],
+    ['intentRationale: undefined', { ...ok, intentRationale: undefined }],
+    ['invoiceNumber: a number', { ...ok, invoiceNumber: 12345 }],
+    ['referencedInvoiceNumbers: [null]', { ...ok, referencedInvoiceNumbers: [null] }],
+  ])(
+    '%s: toIntentSnapshot throws inside safely, which resolves, logs once and never calls DynamoDB',
+    async (_n, poisoned) => {
+      const send = jest.fn()
+      const ddb = { send } as unknown as DynamoDBDocumentClient
+
+      await expect(
+        safely('Observability write failed', () =>
+          recordDecision(ddb, 'test-expense-table', {
+            ...ids,
+            intent: toIntentSnapshot(poisoned as never, 'model'),
+          }),
+        ),
+      ).resolves.toBeUndefined()
+
+      expect(send).not.toHaveBeenCalled()
+      const logs = obsFailureLogs()
+      expect(logs).toHaveLength(1)
+      expect(logs[0][1]).toEqual({ errorName: 'TypeError' })
+    },
+  )
+
+  it('safely: a never-settling fn resolves after the 2000 ms default; a timeoutMs argument overrides it', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+    const hang = () => new Promise(() => undefined)
+
+    let done = false
+    const p = safely('Observability write failed', hang).then(() => (done = true))
+    await jest.advanceTimersByTimeAsync(1999)
+    expect(done).toBe(false)
+    await jest.advanceTimersByTimeAsync(1)
+    expect(done).toBe(true)
+    await p
+    expect(obsFailureLogs()).toEqual([
+      ['Observability write failed', { errorName: 'ObservabilityTimeout' }],
+    ])
+
+    let done2 = false
+    const p2 = safely('Observability write failed', hang, 50).then(() => (done2 = true))
+    await jest.advanceTimersByTimeAsync(50)
+    expect(done2).toBe(true)
+    await p2
+  })
+})
 
 describe('F1 (negative): paths that must NOT write a decision', () => {
   it('7a. human hold (existing state bookingOwner:human): no decision write at all', async () => {
-    const table = setup({
-      seed: [
-        {
-          pk: DECISION_PK,
-          sk: 'state',
-          documentId: DOC_ID,
-          tenantId: 'bdk',
-          status: 'needs_input',
-          bookingOwner: 'human',
-          updatedAt: '2026-01-01T00:00:00.000Z',
-          createdAt: '2026-01-01T00:00:00.000Z',
-          attempts: 0,
-        },
-      ],
-    })
+    const table = setup({ seed: [stateItem({ bookingOwner: 'human' })] })
     modelSays(bill())
 
     await invoke()
 
-    expect(decisionUpdates()).toHaveLength(0)
-    expect(table.get(DECISION_PK, 'decision')).toBeUndefined()
+    expect(decisionWrites()).toBe(0)
+    expect(table.get(DOC_PK, 'decision')).toBeUndefined()
     expect(purchasePosts()).toBe(0)
   })
 
   it('7b. idempotency skip (state submitted): no decision write, a prior decision is left untouched', async () => {
     const prior = {
-      pk: DECISION_PK,
+      pk: DOC_PK,
       sk: 'decision',
       documentId: DOC_ID,
       tenantId: 'bdk',
@@ -578,27 +604,13 @@ describe('F1 (negative): paths that must NOT write a decision', () => {
         source: 'model',
       },
     }
-    const table = setup({
-      seed: [
-        {
-          pk: DECISION_PK,
-          sk: 'state',
-          documentId: DOC_ID,
-          tenantId: 'bdk',
-          status: 'submitted',
-          updatedAt: '2026-01-01T00:00:00.000Z',
-          createdAt: '2026-01-01T00:00:00.000Z',
-          attempts: 0,
-        },
-        prior,
-      ],
-    })
+    const table = setup({ seed: [stateItem({ status: 'submitted' }), prior] })
     modelSays(bill({ intentRationale: 'NEW' }))
 
     await invoke()
 
-    expect(decisionUpdates()).toHaveLength(0)
-    expect(table.get(DECISION_PK, 'decision')).toEqual(prior)
+    expect(decisionWrites()).toBe(0)
+    expect(table.get(DOC_PK, 'decision')).toEqual(prior)
     expect(purchasePosts()).toBe(0)
   })
 
@@ -607,33 +619,18 @@ describe('F1 (negative): paths that must NOT write a decision', () => {
     modelSays(bill())
     await invoke()
     const first = JSON.stringify(decisionItem(table))
-    expect(first).toBeDefined() // (RED: no decision yet)
-    expect(decisionUpdates()).toHaveLength(1)
+    expect(decisionWrites()).toBe(1)
 
     modelSays(bill({ intentRationale: 'second run' }))
     await invoke()
 
     expect(purchasePosts()).toBe(1)
-    expect(decisionUpdates()).toHaveLength(1)
+    expect(decisionWrites()).toBe(1)
     expect(JSON.stringify(decisionItem(table))).toBe(first)
   })
 
   it('8. saveState rejected (a human won the race after the read): no decision write, no booking', async () => {
-    const table = setup({
-      seed: [
-        {
-          pk: DECISION_PK,
-          sk: 'state',
-          documentId: DOC_ID,
-          tenantId: 'bdk',
-          status: 'needs_input',
-          bookingOwner: 'human',
-          updatedAt: '2026-01-01T00:00:00.000Z',
-          createdAt: '2026-01-01T00:00:00.000Z',
-          attempts: 0,
-        },
-      ],
-    })
+    const table = setup({ seed: [stateItem({ bookingOwner: 'human' })] })
     // The handler's idempotency read misses (race window); every state write then hits the human hold.
     ddbMock.on(GetCommand, { Key: { sk: 'state' } }).resolves({})
     modelSays(bill())
@@ -641,53 +638,86 @@ describe('F1 (negative): paths that must NOT write a decision', () => {
     await invoke()
 
     expect(purchasePosts()).toBe(0)
-    expect(table.get(DECISION_PK, 'state')?.bookingOwner).toBe('human')
-    expect(decisionUpdates()).toHaveLength(0)
-    expect(table.get(DECISION_PK, 'decision')).toBeUndefined()
+    expect(table.get(DOC_PK, 'state')?.bookingOwner).toBe('human')
+    expect(decisionWrites()).toBe(0)
+    expect(table.get(DOC_PK, 'decision')).toBeUndefined()
   })
 
   it('8b. saveState rejected on the intent-gate (non-book) branch: no decision write', async () => {
-    const table = setup({
-      seed: [
-        {
-          pk: DECISION_PK,
-          sk: 'state',
-          documentId: DOC_ID,
-          tenantId: 'bdk',
-          status: 'needs_input',
-          bookingOwner: 'human',
-          updatedAt: '2026-01-01T00:00:00.000Z',
-          createdAt: '2026-01-01T00:00:00.000Z',
-          attempts: 0,
-        },
-      ],
-    })
+    const table = setup({ seed: [stateItem({ bookingOwner: 'human' })] })
     ddbMock.on(GetCommand, { Key: { sk: 'state' } }).resolves({})
     modelSays(bill({ financialIntent: 'reminder' }))
 
     await invoke()
 
-    expect(decisionUpdates()).toHaveLength(0)
-    expect(table.get(DECISION_PK, 'decision')).toBeUndefined()
+    expect(decisionWrites()).toBe(0)
+    expect(table.get(DOC_PK, 'decision')).toBeUndefined()
   })
 
-  it('8c. vendor not found (gate never ran): the decision, if any, carries NO intent snapshot', async () => {
+  it('8c. vendor not found (gate never ran): NO decision item is written at all', async () => {
     const table = setup({ rule: null })
     modelSays(bill())
 
-    await invoke({ ...CANONICAL_DOCUMENT_PROCESSED_DETAIL, vendorName: 'totally-unknown-vendor' })
+    await invoke({ ...DETAIL, vendorName: 'totally-unknown-vendor' })
 
     expect(bedrockMock.commandCalls(InvokeModelCommand)).toHaveLength(0)
-    expect(decisionItem(table)?.intent).toBeUndefined()
+    expect(table.get(DOC_PK, 'state')?.status).toBe('needs_input') // the run did commit a state
+    expect(decisionWrites()).toBe(0)
+    expect(table.get(DOC_PK, 'decision')).toBeUndefined()
   })
 
-  it('8d. non-financial document (gate does not run): no intent snapshot is stored', async () => {
+  it('8d. non-financial document (gate does not run): NO decision item is written at all', async () => {
     const table = setup()
     modelSays(bill())
 
-    await invoke({ ...CANONICAL_DOCUMENT_PROCESSED_DETAIL, documentType: 'other' })
+    await invoke({ ...DETAIL, documentType: 'other' })
 
-    expect(decisionItem(table)?.intent).toBeUndefined()
+    expect(table.get(DOC_PK, 'state')).toBeDefined() // the run did commit a state
+    expect(decisionWrites()).toBe(0)
+    expect(table.get(DOC_PK, 'decision')).toBeUndefined()
+  })
+})
+
+describe('F1: redelivery of a still re-processable record', () => {
+  it('8e. needs_input redelivered with a DIFFERENT model answer: the decision is rewritten with the new snapshot (SET overwrite)', async () => {
+    const table = setup()
+    modelSays(
+      bill({
+        financialIntent: 'unknown',
+        intentConfidence: 'low',
+        intentRationale: 'first answer',
+      }),
+    )
+    await invoke()
+    expect(table.get(DOC_PK, 'state')?.status).toBe('needs_input')
+    expect(decisionItem(table)?.intent).toMatchObject({ intentRationale: 'first answer' })
+    const firstAt = decisionItem(table)!.recordedAt as string
+
+    modelSays(
+      bill({
+        financialIntent: 'reminder',
+        invoiceNumber: 'INV-2',
+        referencedInvoiceNumbers: ['INV-7'],
+        intentRationale: 'second answer',
+      }),
+    )
+    await invoke()
+
+    expect(decisionWrites()).toBe(2)
+    const item = decisionItem(table)!
+    expect(item.intent).toEqual({
+      financialIntent: 'reminder',
+      invoiceNumber: 'INV-2',
+      referencedInvoiceNumbers: ['INV-7'],
+      intentConfidence: 'high',
+      intentRationale: 'second answer',
+      source: 'model',
+    })
+    expect((item.recordedAt as string) >= firstAt).toBe(true)
+    expect([...table.store.keys()].filter((k) => k.startsWith(`${DOC_PK}|`)).sort()).toEqual([
+      `${DOC_PK}|decision`,
+      `${DOC_PK}|state`,
+    ])
   })
 })
 
@@ -708,10 +738,10 @@ describe('F1 regression guards: state item, GSI and Scan filter are untouched (D
         expect(JSON.stringify(input)).not.toMatch(/intent/i)
       }
     }
-    expect(table.get(DECISION_PK, 'state')).not.toHaveProperty('intent')
+    expect(table.get(DOC_PK, 'state')).not.toHaveProperty('intent')
 
     const dec = decisionItem(table)
-    expect(dec).toBeDefined() // (RED)
+    expect(dec).toBeDefined()
     expect(dec).not.toHaveProperty('status')
     expect(dec).not.toHaveProperty('updatedAt')
     // listExpenses/getStats Scan filter: sk = :sk with :sk = 'state'
@@ -732,7 +762,7 @@ describe('F1 regression guards: state item, GSI and Scan filter are untouched (D
     await invoke()
 
     const [u] = decisionUpdates()
-    expect(u).toBeDefined() // (RED)
+    expect(u).toBeDefined()
     expect(hasUndefinedDeep(u.ExpressionAttributeValues)).toBe(false)
   })
 
@@ -742,7 +772,7 @@ describe('F1 regression guards: state item, GSI and Scan filter are untouched (D
 
     await invoke()
 
-    const state = table.get(DECISION_PK, 'state')!
+    const state = table.get(DOC_PK, 'state')!
     expect(state.status).toBe('submitted')
     for (const k of [
       'intent',
@@ -756,9 +786,9 @@ describe('F1 regression guards: state item, GSI and Scan filter are untouched (D
       expect(state).not.toHaveProperty(k)
     }
     // and the decision item is the only new item for this document
-    expect([...table.store.keys()].filter((k) => k.startsWith(`${DECISION_PK}|`)).sort()).toEqual([
-      `${DECISION_PK}|decision`,
-      `${DECISION_PK}|state`,
+    expect([...table.store.keys()].filter((k) => k.startsWith(`${DOC_PK}|`)).sort()).toEqual([
+      `${DOC_PK}|decision`,
+      `${DOC_PK}|state`,
     ])
   })
 })
@@ -780,7 +810,7 @@ describe('F1 AC3 / D6: size caps', () => {
       }),
     )
 
-    expect(item).toBeDefined() // (RED)
+    expect(item).toBeDefined()
     const intent = item!.intent as {
       intentRationale: string
       invoiceNumber: string
@@ -818,7 +848,7 @@ describe('F1 AC3 / D6: size caps', () => {
     )
 
     expect(purchasePosts()).toBe(0)
-    expect(table.get(DECISION_PK, 'state')?.status).toBe('needs_input')
+    expect(table.get(DOC_PK, 'state')?.status).toBe('needs_input')
   })
 
   it('10d. multibyte rationale (2000 x 4-byte emoji) is capped by chars and the record stays < 8 KB', async () => {
@@ -828,5 +858,16 @@ describe('F1 AC3 / D6: size caps', () => {
     expect([...r].length).toBeLessThanOrEqual(1000)
     expect(r.length).toBeLessThanOrEqual(1000) // UTF-16 units too: 1000 chars means <= 1000 units
     expect(Buffer.byteLength(JSON.stringify(item))).toBeLessThan(8 * 1024)
+  })
+
+  it('10e. a cut that would split a surrogate pair drops the lone high surrogate (1 + 1000 emoji -> 999 units)', async () => {
+    const { item } = await writtenIntent(bill({ intentRationale: 'a' + '😀'.repeat(1000) }))
+
+    const r = (item!.intent as { intentRationale: string }).intentRationale
+    expect(r.length).toBe(999)
+    const lastUnit = r.charCodeAt(r.length - 1)
+    expect(lastUnit >= 0xd800 && lastUnit <= 0xdbff).toBe(false) // no dangling high surrogate
+    expect(r).toBe('a' + '😀'.repeat(499))
+    expect(Buffer.from(r, 'utf8').toString('utf8')).toBe(r) // round-trips: well-formed
   })
 })
