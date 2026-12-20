@@ -22,7 +22,12 @@ import { QboRef } from '../shared/qbo/types'
 import { parseAmount } from '../shared/utils/parseAmount'
 import { logger } from '../shared/utils/logger'
 import { safely } from '../shared/utils/safely'
-import { IntentSource, recordDecision, toIntentSnapshot } from '../shared/expense/decisionRecord'
+import {
+  DecisionTrace,
+  RawIntent,
+  recordDecision,
+  toDecisionRecord,
+} from '../shared/expense/decisionRecord'
 
 const ddbClient = DynamoDBDocumentClient.from(new DynamoDBClient({}))
 const s3Client = new S3Client({})
@@ -31,16 +36,15 @@ const repo = expenseRepo(ddbClient, TABLE_NAME)
 export const handler: SQSHandler = async (event) => {
   for (const record of event.Records) {
     // Observability only (Epic F): never read by the booking path.
-    let rawIntent: { result: IntentResult; source: IntentSource } | undefined
-    let stateCommitted = false
-    let recordIds: { documentId: string; tenantId: string } | undefined
+    const trace: DecisionTrace = { committed: false }
     try {
       const eventBridgeEvent = JSON.parse(record.body)
       const detail = eventBridgeEvent.detail as DocumentProcessedDetail
       const { documentId, vendorName, extractedTextUri } = detail
 
       logger.appendKeys({ documentId, tenantId: detail.tenantId })
-      recordIds = { documentId, tenantId: detail.tenantId }
+      trace.documentId = documentId
+      trace.tenantId = detail.tenantId
 
       // Set by the intent gate (step 6a) when the outcome is `book`: the dedup key and the
       // vendor's invoice number, both persisted on the state so manual paths agree with us.
@@ -138,7 +142,7 @@ export const handler: SQSHandler = async (event) => {
         )
         // Rejected (a human hold or a terminal state won): alert nobody about a write that did not happen.
         if (!savedNewVendor) continue
-        stateCommitted = true
+        trace.committed = true
 
         await emitNotification({
           type: 'new_vendor',
@@ -180,7 +184,7 @@ export const handler: SQSHandler = async (event) => {
         })
 
         invoiceNumber = intent.invoiceNumber
-        rawIntent = raw
+        trace.intent = raw
 
         if (outcome.action !== 'book') {
           const stateOverride = mapOutcomeToState(outcome)
@@ -190,7 +194,7 @@ export const handler: SQSHandler = async (event) => {
             existing,
           )
           if (!savedIntent) continue
-          stateCommitted = true
+          trace.committed = true
           // Only alert a human when the outcome genuinely needs review. A
           // skip_duplicate / informational outcome is a correct auto-decision —
           // the structured 'Intent decision' log already covers observability,
@@ -245,7 +249,7 @@ export const handler: SQSHandler = async (event) => {
         logger.info('Record left untouched (skipped, submitted or human-owned)')
         continue
       }
-      stateCommitted = true
+      trace.committed = true
 
       if (ruleResult.status === 'needs_input') {
         const notifType = ruleResult.needsInputType || 'pick_expense_account'
@@ -288,18 +292,10 @@ export const handler: SQSHandler = async (event) => {
       throw err // Let SQS retry
     } finally {
       // After the booking path, only when this run wrote the state, and never able to fail it.
-      if (stateCommitted && recordIds && rawIntent) {
-        const { documentId, tenantId } = recordIds
-        const { result, source } = rawIntent
-        await safely('Observability write failed', () =>
-          recordDecision(ddbClient, TABLE_NAME, {
-            documentId,
-            tenantId,
-            recordedAt: new Date().toISOString(),
-            intent: toIntentSnapshot(result, source),
-          }),
-        )
-      }
+      await safely('Observability write failed', async () => {
+        const decision = toDecisionRecord(trace)
+        if (decision) await recordDecision(ddbClient, TABLE_NAME, decision)
+      })
       logger.removeKeys(['documentId', 'tenantId'])
     }
   }
@@ -327,7 +323,7 @@ const runIntentGate = async (
 ): Promise<{
   outcome: BookingOutcome
   intent: IntentResult
-  raw: { result: IntentResult; source: IntentSource }
+  raw: RawIntent
 }> => {
   const { detail, extractedText, vendorId, documentProfile, noInvoiceNumber } = params
   // A printed negative Total (credit/return) wins over a positive stored amount: decideBooking

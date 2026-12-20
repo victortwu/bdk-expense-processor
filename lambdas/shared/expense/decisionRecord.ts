@@ -19,6 +19,21 @@ export interface IntentSnapshot {
   source: IntentSource
 }
 
+/** The Stage-2 result as the intent gate produced it, before truncation. */
+export interface RawIntent {
+  result: Omit<IntentSnapshot, 'source'>
+  source: IntentSource
+}
+
+/** Per-record facts collected while the booking path runs; flushed once at the end. */
+export interface DecisionTrace {
+  /** True once this run wrote the booking state. */
+  committed: boolean
+  documentId?: string
+  tenantId?: string
+  intent?: RawIntent
+}
+
 export interface DecisionRecord {
   documentId: string
   tenantId: string
@@ -54,13 +69,27 @@ export const toIntentSnapshot = (
   source,
 })
 
+/** The record to store for `trace`, or undefined when nothing should be written. */
+export const toDecisionRecord = (trace: DecisionTrace): DecisionRecord | undefined =>
+  trace.committed && trace.documentId && trace.tenantId && trace.intent
+    ? {
+        documentId: trace.documentId,
+        tenantId: trace.tenantId,
+        recordedAt: new Date().toISOString(),
+        intent: toIntentSnapshot(trace.intent.result, trace.intent.source),
+      }
+    : undefined
+
 /** One flat `SET #a = :a, ...` over the defined fields of `record`. */
 export const recordDecision = async (
   ddb: DynamoDBDocumentClient,
   tableName: string,
   record: DecisionRecord,
 ): Promise<void> => {
-  const entries = Object.entries(record).filter(([, value]) => value !== undefined)
+  // The key attributes are never part of the SET.
+  const entries = Object.entries(record).filter(
+    ([name, value]) => value !== undefined && name !== 'pk' && name !== 'sk',
+  )
   await ddb.send(
     new UpdateCommand({
       TableName: tableName,
