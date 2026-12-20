@@ -12,10 +12,12 @@
  * The enum literals below are pinned HERE as literals (not imported) so the contract is checked
  * independently of the implementation's exported arrays.
  */
+import * as decisionRecordModule from '../../lambdas/shared/expense/decisionRecord'
 import {
   DETAIL,
   DOC_ID,
   DOC_PK,
+  REASONS,
   RULE,
   VENDOR_ID,
   bedrockMock,
@@ -44,27 +46,11 @@ installHarnessHooks()
 const STAGES = ['vendor', 'intent', 'rules']
 const ACTIONS = ['auto', 'review', 'skip', 'hold']
 const GUARDS = ['confidence_floor', 'multi_invoice', 'non_positive_amount', 'dedup']
-const REASONS = [
-  'bill',
-  'duplicate_charge',
-  'low_intent_confidence',
-  'reminder',
-  'statement',
-  'unknown_intent',
-  'receipt_for_booked_charge',
-  'receipt_without_recorded_bill',
-  'multiple_invoice_references',
-  'non_positive_amount',
-  'possible_duplicate_fallback_key',
-  'vendor_not_found',
-  'rules_math_error',
-  'rules_pick_expense_account',
-  'rules_unmatched_items',
-  'rules_new_vendor',
-  'auto_submit_off',
-  'rules_ready',
-  'other',
-]
+const DECIDED_BY_KEYS = ['stage', 'action', 'reasonCode', 'guard', 'outcome']
+const hasUndefinedDeep = (v: unknown): boolean =>
+  v === undefined ||
+  (Array.isArray(v) && v.some(hasUndefinedDeep)) ||
+  (!!v && typeof v === 'object' && Object.values(v).some(hasUndefinedDeep))
 
 const INV_KEY = `CHARGE#${VENDOR_ID}#INV#INV-1001`
 const FALLBACK_KEY = `CHARGE#${VENDOR_ID}#AMT#475.65#2026-07-25`
@@ -268,6 +254,20 @@ const cases: Case[] = [
     gateRan: true,
   },
   {
+    // amountRange returns needs_input WITHOUT a needsInputType when the amount is outside min/max
+    name: 'book, rules needs_input: amount_range out of range (no needsInputType)',
+    setup: { rule: { ...RULE, config: { min: 1000, max: 100000 } } },
+    model: bill(),
+    expected: {
+      stage: 'rules',
+      action: 'review',
+      reasonCode: 'rules_pick_expense_account',
+      outcome: 'book',
+    },
+    status: 'needs_input',
+    gateRan: true,
+  },
+  {
     name: 'book, rules needs_input: math_error',
     setup: { rule: CATALOG_RULE },
     model: billWithNoTotal(),
@@ -337,44 +337,26 @@ describe('F2 AC1: decidedBy is stored for every decision path (real handler, rea
     expect('intent' in item!).toBe(c.gateRan)
     expect(item!.documentId).toBe(DOC_ID)
     expect(item!.tenantId).toBe('bdk')
-  })
 
-  it.each(cases.map((c) => [c.name, c] as const))(
-    'property, every committed state records an action and a reason from the fixed enums: %s',
-    async (_name, c) => {
-      const table = await run(c)
-      const d = decisionItem(table)!.decidedBy as Record<string, unknown>
+    // property: an action and a reason from the fixed enums, nothing else, no null/undefined values
+    const d = item!.decidedBy as Record<string, unknown>
+    expect(STAGES).toContain(d.stage)
+    expect(ACTIONS).toContain(d.action)
+    expect(REASONS).toContain(d.reasonCode)
+    if ('guard' in d) expect(GUARDS).toContain(d.guard)
+    expect(Object.keys(d).filter((k) => !DECIDED_BY_KEYS.includes(k))).toEqual([])
+    expect(Object.values(d).every((v) => v !== undefined && v !== null)).toBe(true)
 
-      expect(STAGES).toContain(d.stage)
-      expect(ACTIONS).toContain(d.action)
-      expect(REASONS).toContain(d.reasonCode)
-      if ('guard' in d) expect(GUARDS).toContain(d.guard)
-      expect(Object.keys(d).every((k) => d[k] !== undefined && d[k] !== null)).toBe(true)
-      expect(
-        Object.keys(d).filter(
-          (k) => !['stage', 'action', 'reasonCode', 'guard', 'outcome'].includes(k),
-        ),
-      ).toEqual([])
-    },
-  )
+    // raw outcome is stored as the gate said it (absent when the gate did not run)
+    expect(d.outcome).toBe(c.expected.outcome)
 
-  it('exactly one decision write per record, a flat SET with no undefined values', async () => {
-    const hasUndefinedDeep = (v: unknown): boolean =>
-      v === undefined ||
-      (Array.isArray(v) && v.some(hasUndefinedDeep)) ||
-      (!!v && typeof v === 'object' && Object.values(v).some(hasUndefinedDeep))
-
-    for (const c of cases) {
-      ddbMock.reset()
-      const table = await run(c)
-      expect(decisionItem(table)).toBeDefined()
-      const updates = decisionUpdates()
-      expect(updates).toHaveLength(1)
-      expect(updates[0].UpdateExpression).toMatch(/^SET /)
-      expect(hasUndefinedDeep(updates[0].ExpressionAttributeValues)).toBe(false)
-      expect(updates[0].ExpressionAttributeNames).toBeDefined()
-      expect(JSON.stringify(updates[0])).toContain('decidedBy')
-    }
+    // exactly one decision write, a flat SET with no undefined values
+    const updates = decisionUpdates()
+    expect(updates).toHaveLength(1)
+    expect(updates[0].UpdateExpression).toMatch(/^SET /)
+    expect(hasUndefinedDeep(updates[0].ExpressionAttributeValues)).toBe(false)
+    expect(updates[0].ExpressionAttributeNames).toBeDefined()
+    expect(JSON.stringify(updates[0])).toContain('decidedBy')
   })
 
   it('the vendor-not-found run never calls the model and books nothing', async () => {
@@ -384,28 +366,14 @@ describe('F2 AC1: decidedBy is stored for every decision path (real handler, rea
   })
 })
 
-describe('F2: the gate`s answer is mapped exactly, whatever the rest of the model output says', () => {
-  it('raw outcome is stored: informational vs skip_duplicate vs needs_review vs book', async () => {
-    const outcomes: Record<string, string | undefined> = {}
-    for (const c of cases) {
-      ddbMock.reset()
-      const table = await run(c)
-      outcomes[c.name] = (decisionItem(table)!.decidedBy as { outcome?: string }).outcome
-    }
-    expect(outcomes['vendor not found']).toBeUndefined()
-    expect(outcomes['non-financial, rules ready, autoSubmit']).toBeUndefined()
-    expect(outcomes['skip_duplicate (primary key marker)']).toBe('skip_duplicate')
-    expect(outcomes['informational: reminder']).toBe('informational')
-    expect(outcomes['needs_review: unknown_intent (no guard)']).toBe('needs_review')
-    expect(outcomes['book, rules ready, autoSubmit (booked)']).toBe('book')
-  })
-
-  it('a long, hostile rationale or invoice number never reaches decidedBy (no document text in it)', async () => {
+describe('F2: no document text reaches decidedBy', () => {
+  it('the model rationale and the invoice number are not copied into decidedBy', async () => {
     const table = setup()
-    modelSays(bill({ intentRationale: 'SYNTHETIC-RATIONALE-9Z', referencedInvoiceNumbers: [] }))
+    modelSays(bill({ intentRationale: 'SYNTHETIC-RATIONALE-9Z' }))
     await invoke()
-    expect(JSON.stringify(decisionItem(table)!.decidedBy)).not.toContain('SYNTHETIC-RATIONALE-9Z')
-    expect(JSON.stringify(decisionItem(table)!.decidedBy)).not.toContain('INV-1001')
+    const stored = JSON.stringify(decisionItem(table)!.decidedBy)
+    expect(stored).not.toContain('SYNTHETIC-RATIONALE-9Z')
+    expect(stored).not.toContain('INV-1001')
   })
 })
 
@@ -514,4 +482,40 @@ describe('F2 mandatory negative: the decision write failing changes nothing else
     expect(obsFailureLogs()).toHaveLength(1)
     expect(JSON.stringify(obsFailureLogs()[0])).not.toContain('SYNTHETIC-TEXT')
   })
+})
+
+describe('F2 mandatory negative: a throwing mapper never affects the booking', () => {
+  it.each([
+    ['booked (auto)', 'book, rules ready, autoSubmit (booked)'],
+    ['vendor not found', 'vendor not found'],
+    ['skipped (reminder)', 'informational: reminder'],
+  ])(
+    'toDecisionRecord throws on a %s run -> same run as the success run, one WARN',
+    async (_n, name) => {
+      const c = cases.find((x) => x.name === name)!
+      const okTable = await run(c)
+      const a = runFingerprint(okTable)
+      expect(decisionItem(okTable)).toBeDefined()
+      expect(obsFailureLogs()).toHaveLength(0)
+
+      resetMocks()
+      const failTable = setup(c.setup)
+      modelSays(c.model)
+      const spy = jest.spyOn(decisionRecordModule, 'toDecisionRecord').mockImplementation(() => {
+        throw new TypeError('mapper boom SYNTHETIC-TEXT')
+      })
+
+      await expect(invoke({ ...DETAIL, ...c.detail })).resolves.toBeUndefined()
+
+      expect(spy).toHaveBeenCalledTimes(1) // the real handler reached the mocked export
+      expect(runFingerprint(failTable)).toEqual(a)
+      expect(failTable.get(DOC_PK, 'decision')).toBeUndefined()
+      expect(decisionUpdates()).toHaveLength(0)
+      expect(obsFailureLogs()).toHaveLength(1)
+      expect(obsFailureLogs()[0]).toEqual([
+        'Observability write failed',
+        { errorName: 'TypeError' },
+      ])
+    },
+  )
 })

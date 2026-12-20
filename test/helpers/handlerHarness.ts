@@ -58,6 +58,32 @@ export const RULE: Item = {
   autoSubmit: true,
 }
 
+/**
+ * The fixed `decidedBy.reasonCode` set (spec section 4), pinned here as literals so tests check the
+ * contract independently of the implementation's exported array.
+ */
+export const REASONS = [
+  'bill',
+  'duplicate_charge',
+  'low_intent_confidence',
+  'reminder',
+  'statement',
+  'unknown_intent',
+  'receipt_for_booked_charge',
+  'receipt_without_recorded_bill',
+  'multiple_invoice_references',
+  'non_positive_amount',
+  'possible_duplicate_fallback_key',
+  'vendor_not_found',
+  'rules_math_error',
+  'rules_pick_expense_account',
+  'rules_unmatched_items',
+  'rules_new_vendor',
+  'auto_submit_off',
+  'rules_ready',
+  'other',
+]
+
 export const ISO_TS = /\d{4}-\d\d-\d\dT[\d:.]+Z/g
 
 // ── SQS entry ──

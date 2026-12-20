@@ -82,6 +82,7 @@ describe('getExpense + decidedBy (F2, D7)', () => {
     const res = await getExpense(event(DOC_ID), ddb)
 
     expect(res.statusCode).toBe(200)
+    expect(res.body).toBe(JSON.stringify({ ...STATE, decidedBy: DECIDED_BY }))
     expect(body(res)).toEqual({ ...STATE, decidedBy: DECIDED_BY })
     expect(Object.keys(body(res)).sort()).toEqual([...Object.keys(STATE), 'decidedBy'].sort())
     expect(res.body).not.toContain('SYNTHETIC-RATIONALE') // F1 intent text is not exposed
@@ -94,7 +95,7 @@ describe('getExpense + decidedBy (F2, D7)', () => {
 
     const res = await getExpense(event(DOC_ID), ddb)
 
-    expect(body(res).decidedBy).toStrictEqual(minimal)
+    expect(res.body).toBe(JSON.stringify({ ...STATE, decidedBy: minimal }))
   })
 
   it('decision item absent: body identical to today (no decidedBy key at all)', async () => {
@@ -103,8 +104,7 @@ describe('getExpense + decidedBy (F2, D7)', () => {
     const res = await getExpense(event(DOC_ID), ddb)
 
     expect(res.statusCode).toBe(200)
-    expect(body(res)).toStrictEqual(STATE)
-    expect('decidedBy' in body(res)).toBe(false)
+    expect(res.body).toBe(JSON.stringify(STATE))
   })
 
   it('decision item present but with no decidedBy (F1-era record): no decidedBy key, no intent leak', async () => {
@@ -114,7 +114,7 @@ describe('getExpense + decidedBy (F2, D7)', () => {
     const res = await getExpense(event(DOC_ID), ddb)
 
     expect(res.statusCode).toBe(200)
-    expect(body(res)).toStrictEqual(STATE)
+    expect(res.body).toBe(JSON.stringify(STATE))
   })
 
   it('decision read throws: still 200 with the state body unchanged, WARN logged, no 500', async () => {
@@ -128,20 +128,51 @@ describe('getExpense + decidedBy (F2, D7)', () => {
     const res = await getExpense(event(DOC_ID), ddb)
 
     expect(res.statusCode).toBe(200)
-    expect(body(res)).toStrictEqual(STATE)
-    expect(warn).toHaveBeenCalled()
+    expect(res.body).toBe(JSON.stringify(STATE))
+    expect(warn).toHaveBeenCalledTimes(1)
     // the failure log carries the error name only, never the message
+    expect(warn.mock.calls[0]).toEqual([
+      'Decision read failed',
+      { errorName: 'ProvisionedThroughputExceededException' },
+    ])
     expect(JSON.stringify(warn.mock.calls)).not.toContain('boom SYNTHETIC')
   })
 
-  it('a malformed (non-object) decidedBy is not echoed as garbage', async () => {
-    installFakeTable(ddbMock, [STATE, { ...DECISION, decidedBy: 'oops' }])
+  it('decision read hangs: after 2000 ms the response is 200 with the state alone, WARN ObservabilityTimeout', async () => {
+    jest.useFakeTimers()
+    installFakeTable(ddbMock, [STATE, DECISION])
+    ddbMock
+      .on(GetCommand, { Key: { pk: `DOC#${DOC_ID}`, sk: 'decision' } })
+      .callsFake(() => new Promise(() => undefined))
+
+    const pending = getExpense(event(DOC_ID), ddb)
+    await jest.advanceTimersByTimeAsync(1999)
+    expect(warn).not.toHaveBeenCalled()
+    await jest.advanceTimersByTimeAsync(1)
+    const res = await pending
+
+    expect(res.statusCode).toBe(200)
+    expect(res.body).toBe(JSON.stringify(STATE))
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]).toEqual([
+      'Decision read failed',
+      { errorName: 'ObservabilityTimeout' },
+    ])
+  })
+
+  it.each([
+    ['a string', 'oops'],
+    ['a number', 42],
+    ['null', null],
+    ['an empty array', []],
+    ['a non-empty array', ['x']],
+  ])('a malformed decidedBy (%s) is not echoed: body equals the state', async (_n, bad) => {
+    installFakeTable(ddbMock, [STATE, { ...DECISION, decidedBy: bad }])
 
     const res = await getExpense(event(DOC_ID), ddb)
 
     expect(res.statusCode).toBe(200)
-    const b = body(res)
-    expect(b.decidedBy === undefined || typeof b.decidedBy === 'object').toBe(true)
+    expect(res.body).toBe(JSON.stringify(STATE))
   })
 
   it('state absent but a decision item exists: 404 as today', async () => {

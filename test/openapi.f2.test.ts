@@ -1,20 +1,22 @@
 /**
  * F2 (#17): docs/openapi.yaml documents `decidedBy` on the getExpense 200 response only, and the
  * `DecidedBy` schema enums equal the code's exported enum arrays so docs cannot drift.
- *
- * Assumed exports of lambdas/shared/expense/decisionRecord.ts (the implementer must use these names):
- *   DECISION_STAGES, DECIDED_BY_ACTIONS, REASON_CODES, GUARDS  (readonly string arrays)
  */
 import * as fs from 'fs'
 import * as path from 'path'
-import * as decisionRecord from '../lambdas/shared/expense/decisionRecord'
+import {
+  DECISION_OUTCOMES,
+  DECISION_STAGES,
+  DECIDED_BY_ACTIONS,
+  GUARDS,
+  REASON_CODES,
+} from '../lambdas/shared/expense/decisionRecord'
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const yaml = require('js-yaml') as { load: (text: string) => any }
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 const spec = yaml.load(fs.readFileSync(path.join(__dirname, '../docs/openapi.yaml'), 'utf8'))
-const code = decisionRecord as unknown as Record<string, readonly string[] | undefined>
 
 const deref = (node: any): any => {
   if (node && typeof node === 'object' && typeof node.$ref === 'string') {
@@ -50,19 +52,13 @@ const response200 = (route: string) =>
 describe('docs/openapi.yaml: DecidedBy', () => {
   const decidedBy = spec.components?.schemas?.DecidedBy
 
-  it('the code exports the enum arrays under the assumed names', () => {
-    for (const name of ['DECISION_STAGES', 'DECIDED_BY_ACTIONS', 'REASON_CODES', 'GUARDS']) {
-      expect(Array.isArray(code[name])).toBe(true)
-    }
-  })
-
   it('exported arrays hold exactly the spec section 4 values', () => {
-    expect([...(code.DECISION_STAGES ?? [])].sort()).toEqual(['intent', 'rules', 'vendor'])
-    expect([...(code.DECIDED_BY_ACTIONS ?? [])].sort()).toEqual(['auto', 'hold', 'review', 'skip'])
-    expect([...(code.GUARDS ?? [])].sort()).toEqual(
+    expect([...DECISION_STAGES].sort()).toEqual(['intent', 'rules', 'vendor'])
+    expect([...DECIDED_BY_ACTIONS].sort()).toEqual(['auto', 'hold', 'review', 'skip'])
+    expect([...GUARDS].sort()).toEqual(
       ['confidence_floor', 'dedup', 'multi_invoice', 'non_positive_amount'].sort(),
     )
-    expect([...(code.REASON_CODES ?? [])].sort()).toEqual(
+    expect([...REASON_CODES].sort()).toEqual(
       [
         'bill',
         'duplicate_charge',
@@ -86,12 +82,13 @@ describe('docs/openapi.yaml: DecidedBy', () => {
       ].sort(),
     )
     for (const arr of [
-      code.DECISION_STAGES,
-      code.DECIDED_BY_ACTIONS,
-      code.REASON_CODES,
-      code.GUARDS,
+      DECISION_STAGES,
+      DECIDED_BY_ACTIONS,
+      REASON_CODES,
+      GUARDS,
+      DECISION_OUTCOMES,
     ]) {
-      expect(new Set(arr).size).toBe(arr?.length) // no duplicates
+      expect(new Set(arr).size).toBe(arr.length) // no duplicates
     }
   })
 
@@ -106,10 +103,10 @@ describe('docs/openapi.yaml: DecidedBy', () => {
 
   it('schema enums equal the code enums (no drift)', () => {
     const p = decidedBy.properties
-    expect([...p.stage.enum].sort()).toEqual([...(code.DECISION_STAGES ?? ['MISSING'])].sort())
-    expect([...p.action.enum].sort()).toEqual([...(code.DECIDED_BY_ACTIONS ?? ['MISSING'])].sort())
-    expect([...p.reasonCode.enum].sort()).toEqual([...(code.REASON_CODES ?? ['MISSING'])].sort())
-    expect([...p.guard.enum].sort()).toEqual([...(code.GUARDS ?? ['MISSING'])].sort())
+    expect([...p.stage.enum].sort()).toEqual([...DECISION_STAGES].sort())
+    expect([...p.action.enum].sort()).toEqual([...DECIDED_BY_ACTIONS].sort())
+    expect([...p.reasonCode.enum].sort()).toEqual([...REASON_CODES].sort())
+    expect([...p.guard.enum].sort()).toEqual([...GUARDS].sort())
   })
 
   it('outcome is the raw BookingOutcome.action: enum of book, skip_duplicate, informational, needs_review', () => {
@@ -120,6 +117,8 @@ describe('docs/openapi.yaml: DecidedBy', () => {
       'needs_review',
       'skip_duplicate',
     ])
+    // drift: the code's DECISION_OUTCOMES equals the documented enum
+    expect([...outcome.enum].sort()).toEqual([...DECISION_OUTCOMES].sort())
   })
 
   it('getExpense 200 response has an OPTIONAL decidedBy that is a $ref to DecidedBy', () => {
@@ -154,8 +153,7 @@ describe('docs/openapi.yaml: DecidedBy', () => {
     const using = others
       .filter(([, s]) => JSON.stringify(s).includes('schemas/DecidedBy'))
       .map(([n]) => n)
-    expect(using.length).toBeLessThanOrEqual(1) // at most one detail-only wrapper schema
-    expect(using).not.toContain('Expense')
+    expect(using).toEqual([]) // the detail response inlines its decidedBy $ref; no schema wraps it
   })
 
   it('docs carry no document text or business data in the DecidedBy examples', () => {
