@@ -105,11 +105,16 @@ paths:
         - $ref: '#/components/parameters/DocumentId'
       responses:
         '200':
-          description: The expense (`DOC#{documentId}/state`).
+          description: The expense (`DOC#{documentId}/state`), plus `decidedBy` when the machine decision was recorded.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Expense'
+                allOf:
+                  - $ref: '#/components/schemas/Expense'
+                  - type: object
+                    properties:
+                      decidedBy:
+                        $ref: '#/components/schemas/DecidedBy'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -1116,6 +1121,49 @@ components:
             $ref: '#/components/schemas/ParsedLine'
         privateNote:
           type: string
+    DecidedBy:
+      type: object
+      description: Why the pipeline put the expense in its state. Fixed enums only, never document text. Absent for expenses processed before it was recorded.
+      required: [stage, action, reasonCode]
+      properties:
+        stage:
+          type: string
+          enum: [vendor, intent, rules]
+          description: The pipeline stage that decided.
+        action:
+          type: string
+          enum: [auto, review, skip, hold]
+          description: '`auto` booking attempted, `review` a human must act, `skip` no booking needed, `hold` ready but autoSubmit is off.'
+        reasonCode:
+          type: string
+          enum:
+            - bill
+            - duplicate_charge
+            - low_intent_confidence
+            - reminder
+            - statement
+            - unknown_intent
+            - receipt_for_booked_charge
+            - receipt_without_recorded_bill
+            - multiple_invoice_references
+            - non_positive_amount
+            - possible_duplicate_fallback_key
+            - vendor_not_found
+            - rules_math_error
+            - rules_pick_expense_account
+            - rules_unmatched_items
+            - rules_new_vendor
+            - auto_submit_off
+            - rules_ready
+            - other
+        guard:
+          type: string
+          enum: [confidence_floor, multi_invoice, non_positive_amount, dedup]
+          description: The safety guard that tripped, when one did.
+        outcome:
+          type: string
+          enum: [book, skip_duplicate, informational, needs_review]
+          description: The intent gate's raw answer; absent when the gate did not run.
     Expense:
       type: object
       description: The `DOC#{documentId}/state` item, the single source of truth for an expense's lifecycle. Returned as stored, so extra attributes may appear.
