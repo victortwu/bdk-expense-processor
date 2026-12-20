@@ -4,5 +4,6 @@ cdk.out
 
 # TypeScript compiled output (except lambdas)
 *.js
+!jest.config.js
 !lambdas/**/*.js
 *.d.ts
