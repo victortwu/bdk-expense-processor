@@ -1,7 +1,7 @@
 # Intent and invoice-number eval coverage
 
 This page records what the existing intent evaluation covers, what it does not, and where each kind of fixture
-belongs. It covers REQ-OBS-7 (issue #22). The real-Bedrock run on the real handler path is the follow-up F8 (#23).
+belongs. It covers REQ-OBS-7 (issue #22). The stubbed end-to-end eval on the real handler path is F8 (#23).
 
 ## The existing private harness
 
@@ -13,12 +13,12 @@ from a sibling checkout by relative path.
 **Fixtures.** 22 real vendor documents, each stored as a PDF plus a saved Textract text snapshot (44 files). They come
 from real vendor emails, with signed deep-link tokens stripped.
 
-| Vendor | Bill | Reminder | Receipt | Statement | Non-financial (expected `unknown`) | Total |
-|--------|-----:|---------:|--------:|----------:|-----------------------------------:|------:|
-| West Coast Pita | 5 | 0 | 4 | 1 | 0 | 10 |
-| Seattle City Light | 1 | 1 | 1 | 0 | 0 | 3 |
-| Liberty Mutual | 0 | 5 | 0 | 0 | 4 | 9 |
-| **All** | 6 | 6 | 5 | 1 | 4 | 22 |
+| Vendor             | Bill | Reminder | Receipt | Statement | Non-financial (expected `unknown`) | Total |
+| ------------------ | ---: | -------: | ------: | --------: | ---------------------------------: | ----: |
+| West Coast Pita    |    5 |        0 |       4 |         1 |                                  0 |    10 |
+| Seattle City Light |    1 |        1 |       1 |         0 |                                  0 |     3 |
+| Liberty Mutual     |    0 |        5 |       0 |         0 |                                  4 |     9 |
+| **All**            |    6 |        6 |       5 |         1 |                                  4 |    22 |
 
 **Tier 1, OCR fidelity (offline, 9 checks).** Reads the saved snapshots and checks that the signals the classifier
 needs survived OCR (vendor name, invoice number, amount, "past due", paid or approved wording, statement wording,
@@ -44,19 +44,19 @@ a run is not repeatable.
 
 ## Gaps against the hard cases
 
-| Hard case | Covered by the private harness? | Notes |
-|-----------|---------------------------------|-------|
-| Repeating footer code mistaken for an invoice number (CenturyLink, rule has `noInvoiceNumber`) | No | No CenturyLink documents. The harness never loads a vendor rule, so the `noInvoiceNumber` override is never exercised. |
-| Autopay reminders (Liberty Mutual) | Yes, as reminders | Five reminders. They are only checked for "does not book", and always at an empty dedup lookup. |
-| Autopay scheduled and processed (Seattle City Light) | Yes | One reminder, one receipt. |
-| Multi-line receipts (Restaurant Depot), positive Total | No | No Restaurant Depot documents. |
-| Credit or return with a negative printed Total | No | `hasNegativeTotal` is only covered by unit tests. |
-| Email body plus attachment duplicate (same document twice in one text) | No | Fixtures are one document each. |
-| Expected invoice number per document | No | `expected.invoiceNumber` is stored in the manifest but never asserted. |
-| Own invoice number repeated in `referencedInvoiceNumbers` | No | |
-| Dedup (`skip_duplicate`, `receipt_for_booked_charge`) | No in the private harness; yes in the public e2e eval | The private harness lookup is always empty. The e2e eval seeds charge markers and checks the skip points at the seeded purchase id. |
-| Vendor name to rule resolution | No in the private harness; yes in the public e2e eval | The harness passes `documentProfile` directly. It never goes through `ruleKey`. An eval that injects configuration is not evidence for the real path. The public e2e eval closes this for the synthetic set (F8). |
-| Run without AWS or a network | Tier 1 only | |
+| Hard case                                                                                      | Covered by the private harness?                       | Notes                                                                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Repeating footer code mistaken for an invoice number (CenturyLink, rule has `noInvoiceNumber`) | No                                                    | No CenturyLink documents. The harness never loads a vendor rule, so the `noInvoiceNumber` override is never exercised.                                                                                            |
+| Autopay reminders (Liberty Mutual)                                                             | Yes, as reminders                                     | Five reminders. They are only checked for "does not book", and always at an empty dedup lookup.                                                                                                                   |
+| Autopay scheduled and processed (Seattle City Light)                                           | Yes                                                   | One reminder, one receipt.                                                                                                                                                                                        |
+| Multi-line receipts (Restaurant Depot), positive Total                                         | No                                                    | No Restaurant Depot documents.                                                                                                                                                                                    |
+| Credit or return with a negative printed Total                                                 | No                                                    | `hasNegativeTotal` is only covered by unit tests.                                                                                                                                                                 |
+| Email body plus attachment duplicate (same document twice in one text)                         | No                                                    | Fixtures are one document each.                                                                                                                                                                                   |
+| Expected invoice number per document                                                           | No                                                    | `expected.invoiceNumber` is stored in the manifest but never asserted.                                                                                                                                            |
+| Own invoice number repeated in `referencedInvoiceNumbers`                                      | No                                                    |                                                                                                                                                                                                                   |
+| Dedup (`skip_duplicate`, `receipt_for_booked_charge`)                                          | No in the private harness; yes in the public e2e eval | The private harness lookup is always empty. The e2e eval seeds charge markers and checks the skip points at the seeded purchase id.                                                                               |
+| Vendor name to rule resolution                                                                 | No in the private harness; yes in the public e2e eval | The harness passes `documentProfile` directly. It never goes through `ruleKey`. An eval that injects configuration is not evidence for the real path. The public e2e eval closes this for the synthetic set (F8). |
+| Run without AWS or a network                                                                   | Tier 1 only                                           |                                                                                                                                                                                                                   |
 
 ## Where fixtures live
 
