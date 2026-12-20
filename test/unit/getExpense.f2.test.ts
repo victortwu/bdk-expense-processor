@@ -119,13 +119,11 @@ describe('getExpense + decidedBy (F2, D7)', () => {
 
   it('decision read throws: still 200 with the state body unchanged, WARN logged, no 500', async () => {
     installFakeTable(ddbMock, [STATE, DECISION])
-    ddbMock
-      .on(GetCommand, { Key: { pk: `DOC#${DOC_ID}`, sk: 'decision' } })
-      .rejects(
-        Object.assign(new Error('boom SYNTHETIC'), {
-          name: 'ProvisionedThroughputExceededException',
-        }),
-      )
+    ddbMock.on(GetCommand, { Key: { pk: `DOC#${DOC_ID}`, sk: 'decision' } }).rejects(
+      Object.assign(new Error('boom SYNTHETIC'), {
+        name: 'ProvisionedThroughputExceededException',
+      }),
+    )
 
     const res = await getExpense(event(DOC_ID), ddb)
 
