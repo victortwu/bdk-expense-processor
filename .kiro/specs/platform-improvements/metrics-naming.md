@@ -15,6 +15,11 @@ This note applies the shared convention to this service. The shared convention i
 | `Environment` dimension | `beta`, `prod`. Alarms exist for `prod` only. |
 | Document text | Never in a metric, dimension or metadata (REQ-OBS-6). |
 
+Two Powertools points the shared convention corrects, both verified on `@aws-lambda-powertools/metrics` 2.33.0:
+
+- `Service` does not come from `POWERTOOLS_SERVICE_NAME`. Powertools always adds a lowercase `service` default dimension. Each `Metrics` instance in this service calls `clearDefaultDimensions()` and then `setDefaultDimensions({ Service, Environment })`, or every record carries an extra `service` dimension and the rollup set is wrong.
+- Metrics with different dimension sets need separate flushes (`publishStoredMetrics()` once per group), because all metrics in one flush share the same dimension sets. `BookingDecision` has two detail sets (`Action`+`ReasonCode`, `Vendor`+`Action`), so it is flushed apart from metrics with other dimensions.
+
 ## 2. Dimensions
 
 | Dimension | Values | Used on |
