@@ -70,9 +70,7 @@ const applyPipeline = (c: EvalCase) => {
   const intent = c.rule.noInvoiceNumber
     ? { ...classified, invoiceNumber: undefined, referencedInvoiceNumbers: [] }
     : classified
-  const amount = hasNegativeTotal(c.extractedText)
-    ? -Math.abs(c.storedAmount)
-    : c.storedAmount
+  const amount = hasNegativeTotal(c.extractedText) ? -Math.abs(c.storedAmount) : c.storedAmount
   const booked = new Set(c.bookedChargeKeys ?? [])
   const outcome = decideBooking({
     intent: intent.financialIntent,
@@ -146,14 +144,18 @@ describe('eval set manifest', () => {
     expect(parseIntentResponse(modelText(c as EvalCase)).invoiceNumber).toBeTruthy()
     // The footer code repeats in the text.
     const code = parseIntentResponse(modelText(c as EvalCase)).invoiceNumber as string
-    expect(((c as EvalCase).extractedText.match(new RegExp(code, 'g')) ?? []).length).toBeGreaterThan(1)
+    expect(
+      ((c as EvalCase).extractedText.match(new RegExp(code, 'g')) ?? []).length,
+    ).toBeGreaterThan(1)
   })
 
   it('the duplicate case contains the same bill twice in one text', () => {
     const c = cases.find((x) => x.id === 'neutral-email-body-attachment-duplicate')
     const n = parseIntentResponse(modelText(c as EvalCase)).invoiceNumber as string
     expect(n).toBeTruthy()
-    expect(((c as EvalCase).extractedText.match(new RegExp(n, 'g')) ?? []).length).toBeGreaterThanOrEqual(2)
+    expect(
+      ((c as EvalCase).extractedText.match(new RegExp(n, 'g')) ?? []).length,
+    ).toBeGreaterThanOrEqual(2)
   })
 
   it('the Restaurant Depot cases are multi-line; one has a positive and one a negative printed Total', () => {
@@ -174,9 +176,15 @@ describe('eval set manifest', () => {
       const blob = [c.id, c.vendorName, c.extractedText, modelText(c), c.rule.documentProfile ?? '']
         .concat(c.bookedChargeKeys ?? [])
         .join('\n')
-      expect({ id: c.id, longDigits: longDigits.test(blob) }).toEqual({ id: c.id, longDigits: false })
+      expect({ id: c.id, longDigits: longDigits.test(blob) }).toEqual({
+        id: c.id,
+        longDigits: false,
+      })
       for (const m of blob.matchAll(email)) {
-        expect({ id: c.id, domain: m[1] }).toEqual({ id: c.id, domain: expect.stringMatching(/(^|\.)example\.(com|org|net)$/) })
+        expect({ id: c.id, domain: m[1] }).toEqual({
+          id: c.id,
+          domain: expect.stringMatching(/(^|\.)example\.(com|org|net)$/),
+        })
       }
     }
   })

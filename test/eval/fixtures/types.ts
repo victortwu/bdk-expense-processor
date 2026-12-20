@@ -5,10 +5,7 @@
  * numbers, no real document, email, name, address or account number. Real vendor documents live
  * only in the private local harness (see docs/eval-coverage.md) and must never be copied here.
  */
-import type {
-  BookingOutcome,
-  FinancialIntent,
-} from '../../../lambdas/event-handler/intent/types'
+import type { BookingOutcome, FinancialIntent } from '../../../lambdas/event-handler/intent/types'
 
 /** The structural hazards the set must cover. Each tag names one known hard case. */
 export type HardCase =
