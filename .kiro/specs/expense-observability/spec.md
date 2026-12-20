@@ -12,7 +12,7 @@ Prod is live and every booking is a real ledger write. All Epic F code is additi
    `DOC#{id}/state` item and every API response field that exists today stay byte-for-byte the same.
    `decideBooking.ts` and the prompt strings are not edited.
 2. **Isolation.** Observability data is written by a separate call that is wrapped (`safely`): any
-   error (DynamoDB, marshalling, a bug in a builder) is logged as `Observability write failed` with
+   error (DynamoDB, marshalling, a bug in a builder) is logged once at WARN as `Observability write failed` with
    `errorName` only, and is swallowed. It never throws, never changes control flow, never changes
    what the booking path writes, and is never awaited before a ledger write.
 3. **No document text** in metrics or dimensions. The stored record may hold the model's rationale
@@ -29,7 +29,7 @@ Prod is live and every booking is a real ledger write. All Epic F code is additi
 | D3 | The per-record trace is collected in memory (`DecisionTrace` builder) while the handler runs, then flushed by `recordDecision(ddb, trace)` inside `safely`. | Keeps `index.ts` changes to a few `trace.x = ...` lines; the builder and writer are pure/unit-testable. |
 | D4 | `decidedBy` is derived **outside** `decideBooking` by a pure mapper from its `BookingOutcome` (and from the vendor and rules stages). Unknown reason strings map to `other`. | `decideBooking` is not edited; the reason-code set stays a bounded enum for metrics. |
 | D5 | Stage-2 raw output (F1) is the parsed `classifyIntent` result **before** the `noInvoiceNumber` override. Raw model text is not stored. | REQ-OBS-1 asks for the result before overrides; raw text can echo document text. |
-| D6 | Size caps: `intentRationale` 1000 chars, `referencedInvoiceNumbers` 50 entries of 64 chars, invoice number 64 chars. | Bounded item size (AC "record size growth checked"); a test asserts a worst-case record is < 8 KB. |
+| D6 | Size caps: `intentRationale` 1000 chars, `referencedInvoiceNumbers` 50 entries of 64 chars, invoice number 64 chars. Capping truncates (no ellipsis) so that both code points and UTF-16 units are within the cap and a surrogate pair is never split; references beyond 50 are dropped. Caps apply to the stored record only, never to what `decideBooking` sees. Absent optional values are omitted, never `undefined` (the DocumentClient has no `removeUndefinedValues`). | Bounded item size (AC "record size growth checked"); a test asserts a worst-case record is < 8 KB. |
 | D7 | `getExpense` returns the existing state body plus an optional `decidedBy` (F2) read from the decision item. If that read fails or the item is absent, the field is omitted and the response is otherwise unchanged (still 200). | REQ-OBS-2 requires exposure on the detail endpoint; the extra read must not break the endpoint. |
 
 ## 2. The decision record
@@ -56,7 +56,7 @@ interface DecisionRecord {
 `intent: { financialIntent, invoiceNumber?, referencedInvoiceNumbers, intentConfidence, intentRationale, source }`
 where `source` is `model` (classifyIntent ran) or `missing_extracted_text` (the gate's built-in fallback).
 Captured from `classified` in `runIntentGate`, i.e. before `noInvoiceNumber` clears the numbers.
-Written for every financial document whose intent gate ran, whatever the outcome.
+Written for every financial document whose intent gate ran, whatever the outcome. A run with nothing to store (for example vendor not found before F2 adds `decidedBy`) writes no record. A swallowed write is not retried; the next pipeline run for a re-processable record rewrites it.
 
 Acceptance: stored for new expenses; a `noInvoiceNumber` vendor's record still shows the model's
 invoice number; worst-case record size asserted; a failing decision write is logged and the
