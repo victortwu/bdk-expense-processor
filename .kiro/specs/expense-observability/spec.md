@@ -93,6 +93,8 @@ Edge rules (decided 2026-12-20 during F2 RED):
 - `outcome` is one of `book`, `skip_duplicate`, `informational`, `needs_review`, and is absent when the gate did not run.
 - `getExpense` returns `decidedBy` only when the stored value is an object; anything else is omitted.
 - OpenAPI: `Expense` is shared by list and detail, so the detail response is `allOf [Expense, { decidedBy }]`.
+- `stage` for an auto or held booking is `intent` when the gate ran and `rules` when it did not (non-financial). `auto` means a booking was attempted; the ledger result is F5's `ledger` field.
+- `decidedBy` is the machine decision at processing time; human actions never rewrite it (F5 records them separately).
 
 Exposed as `decidedBy` on `GET /expenses/{documentId}` (D7) and in `docs/openapi.yaml`
 (new `DecidedBy` schema, optional property on the detail response only; list responses unchanged).

@@ -1,5 +1,8 @@
 import { logger } from './logger'
 
+/** A sentinel no real value can equal. */
+const TIMEOUT = Symbol('timeout')
+
 /** Even the log line must not escape. */
 const warn = (label: string, errorName: string): void => {
   try {
@@ -26,15 +29,15 @@ export const safelyRead = async <T>(
   timeoutMs = 2000,
 ): Promise<T | undefined> => {
   let timer: NodeJS.Timeout | undefined
-  const timedOut = new Promise<'timeout'>((resolve) => {
-    timer = setTimeout(() => resolve('timeout'), timeoutMs)
+  const timedOut = new Promise<typeof TIMEOUT>((resolve) => {
+    timer = setTimeout(() => resolve(TIMEOUT), timeoutMs)
   })
   try {
     // Wrapped so a synchronous throw from fn is handled like a rejection.
     const work = (async () => fn())()
     work.catch(() => undefined) // a late rejection after the timeout must not go unhandled
     const result = await Promise.race([work, timedOut])
-    if (result === 'timeout') warn(label, 'ObservabilityTimeout')
+    if (result === TIMEOUT) warn(label, 'ObservabilityTimeout')
     else return result
   } catch (err) {
     warn(label, err instanceof Error ? err.name : 'UnknownError')
