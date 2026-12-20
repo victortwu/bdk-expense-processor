@@ -47,6 +47,7 @@ import {
 } from '../helpers/handlerHarness'
 import { decisionKey } from '../../lambdas/shared/keys'
 import { safely } from '../../lambdas/shared/utils/safely'
+import { logger } from '../../lambdas/shared/utils/logger'
 import { recordDecision, toIntentSnapshot } from '../../lambdas/shared/expense/decisionRecord'
 
 installHarnessHooks()
@@ -483,9 +484,6 @@ describe('F1 AC4 (mandatory negative): the decision write failing or hanging cha
       modelSays(bill())
       ddbMock.on(UpdateCommand, { Key: { sk: 'decision' } }).rejects(new Error('decision ddb down'))
 
-      await expect(invoke()).rejects.toThrow(
-        new Error('Charge reserved by another in-flight booking; retrying'),
-      )
       await expect(invoke()).rejects.toMatchObject({
         message: 'Charge reserved by another in-flight booking; retrying',
       })
@@ -518,7 +516,7 @@ describe('F1 AC4 (mandatory negative): the decision write failing or hanging cha
   })
 })
 
-describe('F1: safely and the snapshot builder under poisoned input (handler-side path, unit level)', () => {
+describe('F1: safely and the snapshot builder under poisoned input (unit level)', () => {
   const ids = { documentId: DOC_ID, tenantId: 'bdk', recordedAt: '2026-01-01T00:00:00.000Z' }
   const ok = {
     financialIntent: 'bill',
@@ -574,6 +572,19 @@ describe('F1: safely and the snapshot builder under poisoned input (handler-side
     await jest.advanceTimersByTimeAsync(50)
     expect(done2).toBe(true)
     await p2
+  })
+})
+
+describe('F1: safely never escapes, even when logging fails', () => {
+  it('a throwing logger.warn after a failed side effect still resolves', async () => {
+    jest.spyOn(logger, 'warn').mockImplementation(() => {
+      throw new Error('logger down')
+    })
+    await expect(
+      safely('Observability write failed', () => {
+        throw new Error('write failed')
+      }),
+    ).resolves.toBeUndefined()
   })
 })
 
