@@ -165,7 +165,15 @@ export const stateItem = (over: Item = {}): Item => ({
 
 // ── decision item + DynamoDB call helpers ──
 export const decisionItem = (table: FakeTable) =>
-  table.get(DOC_PK, 'decision') as (Item & { intent?: Record<string, unknown> }) | undefined
+  table.get(DOC_PK, 'decision') as
+    (Item & { intent?: Record<string, unknown>; decidedBy?: Record<string, unknown> }) | undefined
+
+/** A charge marker as bookExpense leaves it: the dedup read of the intent gate finds this. */
+export const chargeMarker = (pk: string, qboPurchaseId = 'EXISTING-9'): Item => ({
+  pk,
+  sk: 'marker',
+  qboPurchaseId,
+})
 
 const isDecisionCall = (c: { args: unknown[] }) => {
   const input = (c.args[0] as { input: { Key?: { sk?: string }; Item?: { sk?: string } } }).input

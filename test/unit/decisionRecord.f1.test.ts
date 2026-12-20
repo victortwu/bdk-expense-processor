@@ -11,7 +11,8 @@
  * - the decision write is bounded by `safely` (default 2000 ms, then WARN errorName
  *   'ObservabilityTimeout') and can never change the booking, the state, the markers or the
  *   handler's outcome;
- * - nothing is stored for runs with no intent snapshot (vendor not found, non-financial).
+ * - runs with no intent snapshot (vendor not found, non-financial) store no `intent` (since F2 they
+ *   still store `decidedBy`, see 8c/8d).
  */
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 
@@ -665,7 +666,10 @@ describe('F1 (negative): paths that must NOT write a decision', () => {
     expect(table.get(DOC_PK, 'decision')).toBeUndefined()
   })
 
-  it('8c. vendor not found (gate never ran): NO decision item is written at all', async () => {
+  // QE sign-off: F2 (spec section 4) adds `decidedBy` to runs where the gate never ran, so a record
+  // IS now written for vendor-not-found and non-financial runs. It carries decidedBy and NO intent
+  // (there is no Stage-2 result). 8c/8d previously asserted "no decision item".
+  it('8c. vendor not found (gate never ran): a decision is written with decidedBy and NO intent', async () => {
     const table = setup({ rule: null })
     modelSays(bill())
 
@@ -673,19 +677,23 @@ describe('F1 (negative): paths that must NOT write a decision', () => {
 
     expect(bedrockMock.commandCalls(InvokeModelCommand)).toHaveLength(0)
     expect(table.get(DOC_PK, 'state')?.status).toBe('needs_input') // the run did commit a state
-    expect(decisionWrites()).toBe(0)
-    expect(table.get(DOC_PK, 'decision')).toBeUndefined()
+    expect(decisionWrites()).toBe(1)
+    const item = decisionItem(table)!
+    expect(item.decidedBy).toBeDefined()
+    expect('intent' in item).toBe(false)
   })
 
-  it('8d. non-financial document (gate does not run): NO decision item is written at all', async () => {
+  it('8d. non-financial document (gate does not run): a decision is written with decidedBy and NO intent', async () => {
     const table = setup()
     modelSays(bill())
 
     await invoke({ ...DETAIL, documentType: 'other' })
 
     expect(table.get(DOC_PK, 'state')).toBeDefined() // the run did commit a state
-    expect(decisionWrites()).toBe(0)
-    expect(table.get(DOC_PK, 'decision')).toBeUndefined()
+    expect(decisionWrites()).toBe(1)
+    const item = decisionItem(table)!
+    expect(item.decidedBy).toBeDefined()
+    expect('intent' in item).toBe(false)
   })
 })
 

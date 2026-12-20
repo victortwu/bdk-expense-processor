@@ -87,6 +87,13 @@ booking, state and SQS outcome are unchanged.
 `multi_invoice` (multiple_invoice_references), `non_positive_amount`, `dedup`
 (duplicate_charge, possible_duplicate_fallback_key).
 
+Edge rules (decided 2026-12-20 during F2 RED):
+- `applyRules` `needs_input` without a `needsInputType` maps to `rules_pick_expense_account` (the same default the handler uses for the notification). Any other unexpected type maps to `other`.
+- `ready` without a `qboPayload` (nothing booked) maps to `{ action: 'hold', reasonCode: 'other' }`.
+- `outcome` is one of `book`, `skip_duplicate`, `informational`, `needs_review`, and is absent when the gate did not run.
+- `getExpense` returns `decidedBy` only when the stored value is an object; anything else is omitted.
+- OpenAPI: `Expense` is shared by list and detail, so the detail response is `allOf [Expense, { decidedBy }]`.
+
 Exposed as `decidedBy` on `GET /expenses/{documentId}` (D7) and in `docs/openapi.yaml`
 (new `DecidedBy` schema, optional property on the detail response only; list responses unchanged).
 
