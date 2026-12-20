@@ -172,9 +172,11 @@ describe('eval set manifest', () => {
     expect(hasNegativeTotal(neg?.extractedText ?? '')).toBe(true)
   })
 
+  /** 11+ digits, even with spaces or hyphens; and a US-style phone number. */
+  const longDigits = /\d(?:[ -]?\d){10,}/
+  const phone = /\b\d{3}[-. )]+\d{3}[-. ]\d{4}\b/
+
   it('contains no real-looking data (best-effort tripwire): long digit runs, phone numbers, non-example emails', () => {
-    const longDigits = /\d(?:[ -]?\d){10,}/ // 11+ digits, even with spaces or hyphens
-    const phone = /\b\d{3}[-. )]+\d{3}[-. ]\d{4}\b/
     const email = /[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+)/g
     for (const c of cases) {
       const blob = stringsOf(c).join('\n')
@@ -193,8 +195,9 @@ describe('eval set manifest', () => {
   })
 
   it('the tripwire patterns catch what they are meant to catch', () => {
-    expect(/\b\d{3}[-. )]+\d{3}[-. ]\d{4}\b/.test('Call 555-010-1234')).toBe(true)
-    expect(/\b\d{3}[-. )]+\d{3}[-. ]\d{4}\b/.test('(555) 010 1234')).toBe(true)
+    expect(phone.test('Call 555-010-1234')).toBe(true)
+    expect(phone.test('(555) 010 1234')).toBe(true)
+    expect(longDigits.test('1234 5678 901')).toBe(true)
     expect(stringsOf({ a: ['x', { b: 'y' }], n: 1 })).toEqual(['x', 'y'])
   })
 })
@@ -240,17 +243,10 @@ describe('labels agree with the real parseIntentResponse + decideBooking', () =>
     const wrongKey = chargeKey(c.vendorId, footer)
     // February's bill: different documentDate, same footer code. Without the override it is skipped.
     const february = { ...c, documentDate: '2025-02-15', bookedChargeKeys: [wrongKey] }
-    const without = decideBooking({
-      intent: 'bill',
-      intentConfidence: 'high',
-      vendorId: c.vendorId,
-      invoiceNumber: footer,
-      referencedInvoiceNumbers: [],
-      amount: c.storedAmount,
-      documentDate: february.documentDate,
-      lookupCharge: (k) => (k === wrongKey ? { qboPurchaseId: 'p' } : undefined),
-      confidenceFloor: 'medium',
-    })
+    const without = applyPipeline({
+      ...february,
+      rule: { ...c.rule, noInvoiceNumber: false },
+    }).outcome
     expect(without.action).toBe('skip_duplicate')
     // With the rule override the same February bill books on its own fallback key.
     expect(applyPipeline(february).outcome.action).toBe('book')
