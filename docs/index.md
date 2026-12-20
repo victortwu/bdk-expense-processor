@@ -12,6 +12,7 @@ Docs in this site:
 - [API reference (Redoc)](api.html) and the raw [OpenAPI 3.1 file](openapi.yaml)
 - [Auto-process switch runbook](auto-process-switch.md): arm and disarm automatic booking.
 - [`POST /expenses/from-document/{documentId}` contract](e2-from-document-contract.md)
+- [Intent and invoice-number eval coverage](eval-coverage.md): what the intent eval covers and where fixtures belong.
 - Source: [victortwu/bdk-expense-processor](https://github.com/victortwu/bdk-expense-processor)
 
 ## What it does

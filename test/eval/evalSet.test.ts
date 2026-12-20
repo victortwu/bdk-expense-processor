@@ -6,10 +6,6 @@
  *     decideBooking, fed the stubbed model output and the rule override.
  * The real-Bedrock half is F8. No network, no AWS, no QBO.
  *
- * RED STATE: test/eval/fixtures/cases.ts does not exist yet. The green step is to write it
- * (`export const EVAL_CASES: EvalCase[]`, header comment "SYNTHETIC") with at least the case ids
- * in REQUIRED_CASE_IDS.
- *
  * Drift note: the rule override and negative-Total handling live in the unexported runIntentGate
  * (lambdas/event-handler/index.ts). `applyPipeline` below mirrors them; F8 covers the handler itself.
  */
@@ -19,10 +15,11 @@ import { parseIntentResponse } from '../../lambdas/event-handler/intent/classify
 import { decideBooking } from '../../lambdas/event-handler/intent/decideBooking'
 import { hasNegativeTotal } from '../../lambdas/event-handler/intent/hasNegativeTotal'
 import { chargeKey, hasRuleKey, ruleKey } from '../../lambdas/shared/keys'
+import { EVAL_CASES as cases } from './fixtures/cases'
 import type { EvalCase, HardCase } from './fixtures/types'
 
-/** Exact ids the green worker must provide, and the hard case each one covers. */
-export const REQUIRED_CASE_IDS: Record<string, HardCase[]> = {
+/** Case ids the set must contain, and the hard cases each one must be tagged with. */
+const REQUIRED_CASE_IDS: Record<string, HardCase[]> = {
   // CenturyLink: rule has noInvoiceNumber; footer code repeats on every email; model returns it.
   'centurylink-footer-code-bill': ['repeating-footer-code'],
   // Liberty Mutual: autopay-scheduled reminder, never books.
@@ -38,6 +35,16 @@ export const REQUIRED_CASE_IDS: Record<string, HardCase[]> = {
   // Coverage of the remaining lifecycle labels (receipt, statement). Neutral vendor.
   'neutral-receipt-for-booked-bill': [],
   'neutral-statement': [],
+  // Redelivery: the attachment arrives as its own event after the body was booked.
+  'neutral-email-body-attachment-redelivery': ['email-body-attachment-duplicate'],
+  // Model lists its own number twice in referencedInvoiceNumbers; it still counts once.
+  'neutral-own-number-listed-twice': ['own-number-in-references'],
+  // CenturyLink redelivery: the fallback key of the earlier bill matches, so review, not skip.
+  'centurylink-redelivery-fallback-key': ['repeating-footer-code'],
+  'neutral-two-different-numbers': [],
+  'neutral-same-number-spellings': [],
+  'neutral-unknown-low-confidence': [],
+  'neutral-fenced-model-output': [],
 }
 
 const ALL_HARD_CASES: HardCase[] = [
@@ -52,14 +59,15 @@ const LABELS = ['bill', 'reminder', 'receipt', 'statement'] as const
 
 const CASES_FILE = join(__dirname, 'fixtures', 'cases.ts')
 
-let cases: EvalCase[] = []
-let loadError: unknown
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  cases = (require('./fixtures/cases') as { EVAL_CASES: EvalCase[] }).EVAL_CASES
-} catch (e) {
-  loadError = e
-}
+/** Every string value anywhere in a case (nested objects and arrays included). */
+const stringsOf = (v: unknown): string[] =>
+  typeof v === 'string'
+    ? [v]
+    : Array.isArray(v)
+      ? v.flatMap(stringsOf)
+      : v && typeof v === 'object'
+        ? Object.values(v).flatMap(stringsOf)
+        : []
 
 const modelText = (c: EvalCase): string =>
   typeof c.modelOutput === 'string' ? c.modelOutput : JSON.stringify(c.modelOutput)
@@ -87,9 +95,7 @@ const applyPipeline = (c: EvalCase) => {
 }
 
 describe('eval set manifest', () => {
-  it('fixture module test/eval/fixtures/cases.ts loads and exports a non-empty EVAL_CASES', () => {
-    if (loadError) throw loadError
-    expect(Array.isArray(cases)).toBe(true)
+  it('is non-empty', () => {
     expect(cases.length).toBeGreaterThan(0)
   })
 
@@ -100,7 +106,6 @@ describe('eval set manifest', () => {
 
   it('has unique, kebab-case ids', () => {
     const ids = cases.map((c) => c.id)
-    expect(cases.length).toBeGreaterThan(0)
     expect(new Set(ids).size).toBe(ids.length)
     for (const id of ids) expect(id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/)
   })
@@ -130,7 +135,6 @@ describe('eval set manifest', () => {
   })
 
   it('resolves every vendorName through the real ruleKey slug to the declared rule id', () => {
-    expect(cases.length).toBeGreaterThan(0)
     for (const c of cases) {
       expect({ id: c.id, ok: hasRuleKey(c.vendorName) }).toEqual({ id: c.id, ok: true })
       expect({ id: c.id, pk: ruleKey(c.vendorName).pk }).toEqual({ id: c.id, pk: c.rule.ruleId })
@@ -168,18 +172,17 @@ describe('eval set manifest', () => {
     expect(hasNegativeTotal(neg?.extractedText ?? '')).toBe(true)
   })
 
-  it('contains no real-looking data: no 11+ digit runs, no non-example emails', () => {
-    expect(cases.length).toBeGreaterThan(0)
+  it('contains no real-looking data (best-effort tripwire): long digit runs, phone numbers, non-example emails', () => {
     const longDigits = /\d(?:[ -]?\d){10,}/ // 11+ digits, even with spaces or hyphens
+    const phone = /\b\d{3}[-. )]+\d{3}[-. ]\d{4}\b/
     const email = /[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+)/g
     for (const c of cases) {
-      const blob = [c.id, c.vendorName, c.extractedText, modelText(c), c.rule.documentProfile ?? '']
-        .concat(c.bookedChargeKeys ?? [])
-        .join('\n')
+      const blob = stringsOf(c).join('\n')
       expect({ id: c.id, longDigits: longDigits.test(blob) }).toEqual({
         id: c.id,
         longDigits: false,
       })
+      expect({ id: c.id, phone: phone.test(blob) }).toEqual({ id: c.id, phone: false })
       for (const m of blob.matchAll(email)) {
         expect({ id: c.id, domain: m[1] }).toEqual({
           id: c.id,
@@ -188,15 +191,16 @@ describe('eval set manifest', () => {
       }
     }
   })
+
+  it('the tripwire patterns catch what they are meant to catch', () => {
+    expect(/\b\d{3}[-. )]+\d{3}[-. ]\d{4}\b/.test('Call 555-010-1234')).toBe(true)
+    expect(/\b\d{3}[-. )]+\d{3}[-. ]\d{4}\b/.test('(555) 010 1234')).toBe(true)
+    expect(stringsOf({ a: ['x', { b: 'y' }], n: 1 })).toEqual(['x', 'y'])
+  })
 })
 
 describe('labels agree with the real parseIntentResponse + decideBooking', () => {
-  it('has cases to check', () => {
-    expect(cases.length).toBeGreaterThan(0)
-  })
-
   it('every case: intent, invoice number after override, action and reason match the labels', () => {
-    expect(cases.length).toBeGreaterThan(0)
     const actual = cases.map((c) => {
       const { intent, outcome } = applyPipeline(c)
       return {
@@ -218,7 +222,6 @@ describe('labels agree with the real parseIntentResponse + decideBooking', () =>
   })
 
   it('no non-bill case ever books (over-booking gate)', () => {
-    expect(cases.length).toBeGreaterThan(0)
     const overbooked = cases
       .filter((c) => c.expected.financialIntent !== 'bill')
       .filter((c) => applyPipeline(c).outcome.action === 'book')
@@ -226,25 +229,30 @@ describe('labels agree with the real parseIntentResponse + decideBooking', () =>
     expect(overbooked).toEqual([])
   })
 
-  it('booking keys: a noInvoiceNumber rule books on the fallback key, never on a footer code', () => {
+  it('booking keys: a noInvoiceNumber rule books on the fallback key; the footer code would collide across months', () => {
     const c = cases.find((x) => x.id === 'centurylink-footer-code-bill') as EvalCase
     const { outcome } = applyPipeline(c)
     expect(outcome.action).toBe('book')
     if (outcome.action === 'book') expect(outcome.chargeKey).toMatch(/#AMT#/)
-    // Without the override the footer code would be the identity (this is why the rule exists).
+
+    // January's bill was booked under the footer code (what happens without the rule override).
     const footer = parseIntentResponse(modelText(c)).invoiceNumber as string
     const wrongKey = chargeKey(c.vendorId, footer)
-    const second = decideBooking({
+    // February's bill: different documentDate, same footer code. Without the override it is skipped.
+    const february = { ...c, documentDate: '2025-02-15', bookedChargeKeys: [wrongKey] }
+    const without = decideBooking({
       intent: 'bill',
       intentConfidence: 'high',
       vendorId: c.vendorId,
       invoiceNumber: footer,
       referencedInvoiceNumbers: [],
       amount: c.storedAmount,
-      documentDate: c.documentDate,
+      documentDate: february.documentDate,
       lookupCharge: (k) => (k === wrongKey ? { qboPurchaseId: 'p' } : undefined),
       confidenceFloor: 'medium',
     })
-    expect(second.action).toBe('skip_duplicate') // a different month's bill would be wrongly skipped
+    expect(without.action).toBe('skip_duplicate')
+    // With the rule override the same February bill books on its own fallback key.
+    expect(applyPipeline(february).outcome.action).toBe('book')
   })
 })

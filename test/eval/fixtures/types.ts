@@ -47,8 +47,12 @@ export interface EvalCase {
   /** Charge keys already booked (for dedup and receipt-for-booked-bill cases). */
   bookedChargeKeys?: string[]
   expected: {
-    /** The correct label for the document, from the four lifecycle kinds. */
-    financialIntent: Exclude<FinancialIntent, 'unknown'>
+    /**
+     * The label the STUBBED modelOutput must parse to. This checks the parser and the booking
+     * logic against the stub. It is not a measure of model accuracy (that is F8, real Bedrock).
+     * 'unknown' is allowed for cases where the model output is unparseable or unsure.
+     */
+    financialIntent: FinancialIntent
     /** Invoice number after the rule override. undefined = none (fallback charge key). */
     invoiceNumber?: string
     /** decideBooking action, and reason where the outcome carries one. */

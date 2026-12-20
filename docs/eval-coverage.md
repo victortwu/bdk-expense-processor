@@ -68,7 +68,9 @@ is a recommended follow-up, because of the risk above. Nothing from it may be co
 **Public (this repository, `test/eval/fixtures/`).** Synthetic cases only. Every case has an invented vendor
 document text written to reproduce a structural hazard, never a copy or paraphrase of a real document. The manifest
 file carries a header comment that says SYNTHETIC. `test/eval/evalSet.test.ts` rejects any fixture text with a run of
-11 or more digits, or an email address outside `example.com`, `example.org` and `example.net`.
+11 or more digits, a US-style phone number, or an email address outside `example.com`, `example.org` and
+`example.net`. It scans every string field of a case. This is a best-effort tripwire, not a guarantee: the author
+must still write only synthetic text.
 
 ## The synthetic eval set
 
@@ -78,20 +80,29 @@ stub, and the expected labels (`financialIntent`, invoice number after the rule 
 reason). `evalSet.test.ts` checks that:
 
 - every required hard case, and each of the labels bill, reminder, receipt and statement, is present;
+- each `expected.financialIntent` equals what the real `parseIntentResponse` returns for the stubbed `modelOutput`;
 - each `vendorName` resolves through the real `ruleKey` slug to the declared rule id;
 - the labels agree with the real `parseIntentResponse`, `hasNegativeTotal` and `decideBooking`.
 
-This is the deterministic half. It does not call Bedrock, so it proves the labels and the decision logic, not model
-accuracy. The rule override and negative-Total handling live in the unexported `runIntentGate`, so the test mirrors
+This is the deterministic half. It does not call Bedrock. `expected.financialIntent` is checked against the stubbed
+model output, so the set proves the parser and the decision logic, not model accuracy (that is F8). The rule override and negative-Total handling live in the unexported `runIntentGate`, so the test mirrors
 them; F8 exercises the real handler.
 
 ## Known behavior the set pins
 
 - A footer code returned as `invoiceNumber` becomes a wrong charge identity unless the rule has `noInvoiceNumber`.
-  With the override, the bill books on the vendor, amount and date key.
+  With the override, the bill books on the vendor, amount and date key (`centurylink-footer-code-bill`; the booking-keys
+  test shows the footer code would collide across months).
 - With no invoice number, a redelivered document that was already booked is not skipped. It goes to review
-  (`possible_duplicate_fallback_key`), because amount and date are not an identity.
-- The same invoice number repeated, or in different spellings (`INV-1001`, `1001`), counts as one invoice. Two
-  genuinely different numbers send a bill to review (`multiple_invoice_references`).
-- A printed negative Total sends a bill to review (`non_positive_amount`). Recognized forms are `-$5.00`, `(5.00)`
-  and an inline `Total -$5.00`. `$-5.00` and `5.00-` are not recognized.
+  (`possible_duplicate_fallback_key`), because amount and date are not an identity (`centurylink-redelivery-fallback-key`).
+- With an invoice number, a redelivery is skipped (`skip_duplicate`). This includes the attachment of an email
+  arriving as its own event after the body was booked (`neutral-email-body-attachment-redelivery`).
+- The same invoice number repeated, or in different spellings (`INV-1001`, `1001`), counts as one invoice
+  (`neutral-own-number-listed-twice`, `neutral-same-number-spellings`). Two genuinely different numbers send a bill to
+  review (`multiple_invoice_references`, `neutral-two-different-numbers`).
+- A printed negative Total sends a bill to review (`non_positive_amount`, `restaurant-depot-multiline-negative-total`).
+  The set pins only the `-$12.70` form. The other recognized forms (`(5.00)`, inline `Total -$5.00`) are covered by
+  `test/unit/hasNegativeTotal.test.ts`, not by this set. `$-5.00` and `5.00-` are not detected today, so a document
+  printed that way books as if positive. No test pins that gap.
+- Unknown intent with low confidence goes to review (`low_intent_confidence`, `neutral-unknown-low-confidence`), and a
+  markdown-fenced model answer parses (`neutral-fenced-model-output`).
