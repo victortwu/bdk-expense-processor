@@ -125,7 +125,7 @@ describe('F3 AC1: noInvoiceNumberApplied / invoiceNumberChanged (real handler, r
     '3. rule with %s, model returned a number: both false (override did not run)',
     async (_n, rule) => {
       const table = setup({ rule })
-      modelSays(bill({ invoiceNumber: 'INV-1001', referencedInvoiceNumbers: ['REF-9'] }))
+      modelSays(bill({ invoiceNumber: 'INV-1001' }))
 
       await invoke()
 
@@ -161,7 +161,7 @@ describe('F3 AC1: noInvoiceNumberApplied / invoiceNumberChanged (real handler, r
     })
   })
 
-  it('4b. gate needs_review (low confidence) and skip_duplicate on the AMT key: overrides recorded', async () => {
+  it('4b. gate needs_review (low confidence) and a fallback AMT-key match (review, possible_duplicate_fallback_key): overrides recorded', async () => {
     const t1 = setup({ rule: NO_INV_RULE })
     modelSays(bill({ intentConfidence: 'low', invoiceNumber: undefined }))
     await invoke()
@@ -178,7 +178,11 @@ describe('F3 AC1: noInvoiceNumberApplied / invoiceNumberChanged (real handler, r
     })
     modelSays(bill({ invoiceNumber: FOOTER }))
     await invoke()
-    expect(t2.get(DOC_PK, 'state')?.status).toBe('skipped')
+    // An amount+date key match is only a hint: review, never a skip (decideBooking step 5).
+    expect(t2.get(DOC_PK, 'state')?.status).toBe('needs_input')
+    expect(t2.get(DOC_PK, 'state')?.validationErrors).toEqual([
+      { field: 'intent', reason: 'possible_duplicate_fallback_key' },
+    ])
     expect(overridesOf(t2)).toStrictEqual({
       noInvoiceNumberApplied: true,
       invoiceNumberChanged: true,
