@@ -187,6 +187,10 @@ export const handler: SQSHandler = async (event) => {
         invoiceNumber = intent.invoiceNumber
         trace.intent = raw
         trace.gate = outcome
+        trace.overrideInputs = {
+          noInvoiceNumber: !!vendorRule?.noInvoiceNumber,
+          documentProfile: vendorRule?.documentProfile,
+        }
 
         if (outcome.action !== 'book') {
           const stateOverride = mapOutcomeToState(outcome)

@@ -3,6 +3,7 @@
  * (spec .kiro/specs/expense-observability/spec.md, D1-D6). Written by `recordDecision` only,
  * with flat SET assignments so fields owned by other writers survive.
  */
+import { createHash } from 'node:crypto'
 import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import { decisionKey } from '../keys'
 
@@ -86,6 +87,20 @@ export interface RulesFacts {
   autoSubmit: boolean
 }
 
+/** What the vendor rule fed the intent gate. The profile text is hashed at flush time, never stored. */
+export interface OverrideInputs {
+  noInvoiceNumber: boolean
+  documentProfile?: string
+}
+
+/** How vendor-rule overrides shaped the Stage-2 result (REQ-OBS-3). */
+export interface OverrideTrace {
+  noInvoiceNumberApplied: boolean
+  invoiceNumberChanged: boolean
+  /** First 16 hex chars of SHA-256 of the profile passed to classifyIntent. */
+  documentProfileHash?: string
+}
+
 /** Per-record facts collected while the booking path runs; flushed once at the end. */
 export interface DecisionTrace {
   /** True once this run wrote the booking state. */
@@ -95,6 +110,8 @@ export interface DecisionTrace {
   intent?: RawIntent
   /** The intent gate ran and answered this. */
   gate?: GateFacts
+  /** The vendor-rule inputs of the intent gate; set only when it ran. */
+  overrideInputs?: OverrideInputs
   /** The rules stage ran and answered this. */
   rules?: RulesFacts
   /** No QBO vendor was resolved. */
@@ -107,6 +124,7 @@ export interface DecisionRecord {
   recordedAt: string
   intent?: IntentSnapshot
   decidedBy?: DecidedBy
+  overrides?: OverrideTrace
 }
 
 const MAX_RATIONALE = 1000
@@ -212,17 +230,41 @@ export const toDecidedBy = (trace: DecisionTrace): DecidedBy | undefined => {
     : { stage, action: 'hold', reasonCode: 'auto_submit_off', ...outcome }
 }
 
+/** Overrides for the gate facts in `trace`, or undefined when the gate did not run. */
+export const toOverrideTrace = (trace: DecisionTrace): OverrideTrace | undefined => {
+  const { overrideInputs: inputs, intent } = trace
+  if (!inputs || !intent) return undefined
+  const { noInvoiceNumber, documentProfile } = inputs
+  const { invoiceNumber, referencedInvoiceNumbers } = intent.result
+  return {
+    noInvoiceNumberApplied: noInvoiceNumber,
+    invoiceNumberChanged:
+      noInvoiceNumber && (!!invoiceNumber || referencedInvoiceNumbers.length > 0),
+    // classifyIntent only saw the profile when the model ran.
+    ...(documentProfile && intent.source === 'model'
+      ? {
+          documentProfileHash: createHash('sha256')
+            .update(documentProfile, 'utf8')
+            .digest('hex')
+            .slice(0, 16),
+        }
+      : {}),
+  }
+}
+
 /** The record to store for `trace`, or undefined when nothing should be written. */
 export const toDecisionRecord = (trace: DecisionTrace): DecisionRecord | undefined => {
   if (!trace.committed || !trace.documentId || !trace.tenantId) return undefined
   const decidedBy = toDecidedBy(trace)
   if (!trace.intent && !decidedBy) return undefined
+  const overrides = toOverrideTrace(trace)
   return {
     documentId: trace.documentId,
     tenantId: trace.tenantId,
     recordedAt: new Date().toISOString(),
     ...(trace.intent ? { intent: toIntentSnapshot(trace.intent.result, trace.intent.source) } : {}),
     ...(decidedBy ? { decidedBy } : {}),
+    ...(overrides ? { overrides } : {}),
   }
 }
 
