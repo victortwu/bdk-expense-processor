@@ -12,18 +12,27 @@ import { classifyIntent } from './intent/classifyIntent'
 import { decideBooking } from './intent/decideBooking'
 import { hasNegativeTotal } from './intent/hasNegativeTotal'
 import { BookingOutcome, IntentResult } from './intent/types'
-import { bookExpense } from '../shared/booking/bookExpense'
+import { BookOutcome, bookExpense } from '../shared/booking/bookExpense'
 import { getBookingDeps } from '../shared/booking/bookingDeps'
 import { expenseRepo } from '../shared/expense/expenseRepo'
 import { ExpenseStatus } from '../shared/expense/status'
 import { ExpenseState } from '../shared/expense/types'
-import { chargeKey, docKey, fallbackChargeKey, markerKey, resolveChargeKey } from '../shared/keys'
+import {
+  chargeKey,
+  docKey,
+  fallbackChargeKey,
+  markerKey,
+  resolveChargeKey,
+  ruleKey,
+  vendorNameFromRuleKey,
+} from '../shared/keys'
 import { QboRef } from '../shared/qbo/types'
 import { parseAmount } from '../shared/utils/parseAmount'
 import { logger } from '../shared/utils/logger'
 import { safely } from '../shared/utils/safely'
 import {
   DecisionTrace,
+  LedgerResult,
   LlmCall,
   LlmTraceSink,
   RawIntent,
@@ -86,6 +95,9 @@ export const handler: SQSHandler = async (event) => {
 
       // ─── 3. Check for explicit vendor rule ─────────────────────────────────
       const vendorRule = vendorName ? await getVendorRule(ddbClient, vendorName) : null
+
+      trace.vendorKey =
+        vendorRule && vendorName ? vendorNameFromRuleKey(ruleKey(vendorName).pk) : 'Other'
 
       // ─── 4. Resolve Vendor (rule's qboVendorRef takes priority over cache) ─
       let qboVendorRef: QboRef | null = null
@@ -285,7 +297,7 @@ export const handler: SQSHandler = async (event) => {
         const autoSubmit = vendorRule?.autoSubmit !== false
         logger.info('AutoSubmit decision', { autoSubmit, vendorName })
         if (autoSubmit) {
-          await bookReady({
+          const ledger = await bookReady({
             detail,
             qboVendorRef,
             invoiceNumber,
@@ -299,6 +311,7 @@ export const handler: SQSHandler = async (event) => {
             ruleResult,
             originalUri,
           })
+          trace.ledger = ledger
         }
         // If autoSubmit is false, status stays 'ready' for manual submission
       }
@@ -515,7 +528,7 @@ interface BookReadyParams {
 }
 
 /** Book a persisted `ready` expense through the shared path and raise the matching alerts. */
-const bookReady = async (p: BookReadyParams): Promise<void> => {
+const bookReady = async (p: BookReadyParams): Promise<{ result: LedgerResult; at: string }> => {
   const { detail, ruleResult, qboVendorRef } = p
   const { documentId } = detail
   const vendorName = detail.vendorName
@@ -541,6 +554,17 @@ const bookReady = async (p: BookReadyParams): Promise<void> => {
     getBookingDeps(),
   )
 
+  // Stamped before reportOutcome: alert emission latency is not booking time.
+  const at = new Date().toISOString()
+  await reportOutcome(outcome, documentId, vendorName)
+  return { result: outcome.kind, at }
+}
+
+const reportOutcome = async (
+  outcome: BookOutcome,
+  documentId: string,
+  vendorName: string,
+): Promise<void> => {
   switch (outcome.kind) {
     case 'submitted': {
       const { qboPurchaseId, qboDocNumber } = outcome.result

@@ -124,12 +124,35 @@ redefine it (for example the vendor resolution path). PRD change first.
 
 ## 7. F5 (#20) and F6 (#21), outline
 
-- F5: `ledger: { result, at }` for the machine booking (bookExpense outcome kind). API handlers
-  (correct-and-submit, set-account, skip, submit, retry, approve-vendor) append
-  `humanActions: [{ action, at, ledgerResult? }]` with `list_append`, wrapped per D2. The record
-  also stores `vendorKey` (rule slug or `Other`) so override rate per vendor is a query; the metric
-  is F6's `HumanOverride{Vendor}`. Override = a human action after a machine `auto`/`skip`
-  decision, or a human booking after a machine `review`.
+- F5 (#20), implemented (green): the machine path stores `ledger: { result, at }` (result = the
+  `bookExpense` outcome kind returned by `bookReady`, `at` = the time `bookExpense` returned, before
+  alerts are emitted; replaced as a whole, absent when no booking was attempted). `ledger` is the
+  result of the LAST booking attempt: a later committing run that attempts no booking leaves it in
+  place, while `decidedBy` is the latest run's decision. It also stores `vendorKey` (the rule slug
+  when a vendor rule was found, else `Other`). Both go in the same single flat SET as the other
+  machine fields (D2).
+  Human contract: each API action that took effect appends ONE `{ action, at, ledgerResult? }` to
+  `humanActions` on the decision item with one `UpdateCommand` (`list_append(if_not_exists(...))`,
+  `documentId` via `if_not_exists`, cap 50 via `ConditionExpression`; a write past the cap is dropped
+  silently), `safely`-wrapped and awaited after the outcome is known (`recordHumanAction`). The bulk
+  handlers (`submit`, `retry`, `skip`) collect entries during the loop and write them concurrently
+  after it (`recordHumanActions`), so the added time is about one `safely` timeout whatever the batch
+  size. A human-created decision item holds only `documentId` and `humanActions` (no `tenantId`: the
+  API is single-tenant today; add `tenantId` from the verified token if tenant-scoped scans are
+  needed). Actions:
+  `correct_and_submit`, `set_account`, `submit`, `retry` (bulk, per document), `skip` (per document
+  skipped), `approve_vendor` (transition succeeded). `ledgerResult` is the booking outcome kind
+  (`submitted`, `failed`, `duplicate`, `conflict`); a `refused` outcome, a 4xx pre-check or a throwing
+  booking records nothing. No request free text is stored; `GET /expenses/{id}` is unchanged.
+  Override (`isHumanOverride` in `lambdas/shared/expense/overrides.ts`): a known human action after the
+  machine decision (`recordedAt`) on a machine `auto` decision; a human booking action (any
+  `ledgerResult`) after the machine decision (`recordedAt`) on a machine `skip` (a human skip agrees
+  with a machine skip); or a human booking action with `ledgerResult: submitted` after the machine
+  decision (`recordedAt`) on a machine `review` or `hold`. Actions at or before `recordedAt`, or
+  without a parseable `at`, do not count; when `recordedAt` is missing or unparseable every action
+  counts. Per-vendor override rate: Scan items with `sk = 'decision'` and pass them to
+  `overrideRateByVendor` (`{ decided, overridden, rate }` per `vendorKey`). F6 emits the
+  `HumanOverride{Vendor}` metric.
 - F6: Powertools Metrics (`@aws-lambda-powertools/metrics`, same version as the logger), namespace
   `ExpenseProcessor`, catalogue in `metrics-naming.md`. Emission wrapped like D2. Alarms (Prod
   only) with thresholds set from Beta data; until then alarms are defined with provisional

@@ -4,6 +4,7 @@
  * with flat SET assignments so fields owned by other writers survive.
  */
 import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import type { BookOutcome } from '../booking/bookExpense'
 import { decisionKey } from '../keys'
 import { promptHash } from '../utils/promptHash'
 
@@ -121,6 +122,15 @@ export type LlmTraceSink = (trace: LlmCallTrace) => unknown
 
 export type LlmTrace = Partial<Record<LlmCall, LlmCallTrace>>
 
+/** The `bookExpense` outcome kind. */
+export type LedgerResult = BookOutcome['kind']
+
+/** The machine booking's ledger result, replaced as a whole (F5). */
+export interface LedgerTrace {
+  result: LedgerResult
+  at: string
+}
+
 /** Per-record facts collected while the booking path runs; flushed once at the end. */
 export interface DecisionTrace {
   /** True once this run wrote the booking state. */
@@ -138,6 +148,10 @@ export interface DecisionTrace {
   vendorNotFound?: boolean
   /** The Bedrock calls that completed or failed in this run. */
   llm?: LlmTrace
+  /** The `bookExpense` outcome of this run; absent when no booking was attempted. */
+  ledger?: LedgerTrace
+  /** The vendor rule slug, or 'Other' when no rule was found. */
+  vendorKey?: string
 }
 
 export interface DecisionRecord {
@@ -148,6 +162,8 @@ export interface DecisionRecord {
   decidedBy?: DecidedBy
   overrides?: OverrideTrace
   llm?: LlmTrace
+  ledger?: LedgerTrace
+  vendorKey?: string
 }
 
 const MAX_RATIONALE = 1000
@@ -301,6 +317,8 @@ export const toDecisionRecord = (trace: DecisionTrace): DecisionRecord | undefin
     ...(decidedBy ? { decidedBy } : {}),
     ...(overrides ? { overrides } : {}),
     ...(trace.llm && Object.keys(trace.llm).length > 0 ? { llm: toLlmTrace(trace.llm) } : {}),
+    ...(trace.ledger ? { ledger: { result: trace.ledger.result, at: trace.ledger.at } } : {}),
+    ...(trace.vendorKey ? { vendorKey: trace.vendorKey } : {}),
   }
 }
 

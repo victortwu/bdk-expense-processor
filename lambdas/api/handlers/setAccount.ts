@@ -4,6 +4,7 @@ import { getBookingDeps } from '../../shared/booking/bookingDeps'
 import { buildQboPayload } from '../../shared/booking/buildQboPayload'
 import { expenseRepo } from '../../shared/expense/expenseRepo'
 import { getPaymentAccountRef } from '../../shared/expense/getPaymentAccountRef'
+import { recordHumanAction } from '../../shared/expense/recordHumanAction'
 import { ApiHandler, parseJsonBody, respond } from '../../shared/http/respond'
 import { QboRef } from '../../shared/qbo/types'
 import { parseAmount } from '../../shared/utils/parseAmount'
@@ -73,7 +74,13 @@ export const setAccount: ApiHandler = async (event, ddb) => {
       ddb,
       getBookingDeps(),
     )
-    return respondToBookOutcome(outcome, 'Expense submitted to QBO', expense.qboPurchaseId)
+    const response = respondToBookOutcome(
+      outcome,
+      'Expense submitted to QBO',
+      expense.qboPurchaseId,
+    )
+    await recordHumanAction(ddb, TABLE_NAME, documentId, 'set_account', outcome.kind)
+    return response
   } catch (err) {
     console.error('Error submitting expense:', err)
     return respond(500, { message: 'Failed to submit expense' })

@@ -18,6 +18,7 @@ import { getBookingDeps } from '../../shared/booking/bookingDeps'
 import { buildQboPayload } from '../../shared/booking/buildQboPayload'
 import { expenseRepo } from '../../shared/expense/expenseRepo'
 import { getPaymentAccountRef } from '../../shared/expense/getPaymentAccountRef'
+import { recordHumanAction } from '../../shared/expense/recordHumanAction'
 import { ParsedLine } from '../../shared/expense/types'
 import { ApiHandler, parseJsonBody, respond } from '../../shared/http/respond'
 import { resolveChargeKey } from '../../shared/keys'
@@ -172,11 +173,13 @@ export const correctAndSubmit: ApiHandler = async (event, ddb) => {
       ddb,
       getBookingDeps(),
     )
-    return respondToBookOutcome(
+    const response = respondToBookOutcome(
       outcome,
       'Expense corrected and submitted to QBO',
       expense.qboPurchaseId,
     )
+    await recordHumanAction(ddb, TABLE_NAME, documentId, 'correct_and_submit', outcome.kind)
+    return response
   } catch (err) {
     console.error('Error correcting and submitting expense:', err)
     return respond(500, { message: 'Failed to correct and submit expense' })

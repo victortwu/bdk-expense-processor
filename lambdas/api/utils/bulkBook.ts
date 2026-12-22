@@ -3,6 +3,7 @@ import { bookExpense } from '../../shared/booking/bookExpense'
 import { bookedFromExpense } from '../../shared/booking/bookedFromExpense'
 import { getBookingDeps } from '../../shared/booking/bookingDeps'
 import { expenseRepo } from '../../shared/expense/expenseRepo'
+import { PendingHumanAction, recordHumanActions } from '../../shared/expense/recordHumanAction'
 import { ExpenseStatus } from '../../shared/expense/status'
 import { ApiError, ApiEvent, parseJsonBody, respond } from '../../shared/http/respond'
 import { TABLE_NAME } from '../constants'
@@ -24,6 +25,7 @@ export const bulkBook = async (
 
   const repo = expenseRepo(ddb, TABLE_NAME)
   const deps = getBookingDeps()
+  const pending: PendingHumanAction[] = []
   const results: { documentId: string; success: boolean; error?: string }[] = []
 
   for (const documentId of documentIds) {
@@ -52,12 +54,15 @@ export const bulkBook = async (
         )
         if (outcome.kind === 'submitted') results.push({ documentId, success: true })
         else fail(bookFailureMessage(outcome))
+        pending.push({ documentId, action: verb, ledgerResult: outcome.kind })
       }
     } catch (err) {
       console.error(`Error processing expense ${documentId}:`, err)
       fail(err instanceof Error ? err.message : 'Unknown error')
     }
   }
+
+  await recordHumanActions(ddb, TABLE_NAME, pending)
 
   const submitted = results.filter((r) => r.success).length
   return respond(200, { submitted, failed: results.length - submitted, results })
