@@ -332,21 +332,21 @@ export const handler: SQSHandler = async (event) => {
     } finally {
       // After the booking path, only when this run wrote the state, and never able to fail it.
       let decision: ReturnType<typeof toDecisionRecord>
-      await safely('Observability write failed', () => {
+      await safely('Decision record build failed', () => {
         decision = toDecisionRecord(trace)
       })
-      const record = decision
-      if (record) {
+      const decisionRecord = decision
+      if (decisionRecord) {
         // Metrics first, so a failed write keeps them. A thrown run emits none: its redelivery counts.
         if (!threw) {
           try {
-            emitMetrics('event-handler', decisionPoints(record))
+            emitMetrics('event-handler', decisionPoints(decisionRecord))
           } catch {
             // metrics never affect the record write
           }
         }
         await safely('Observability write failed', () =>
-          recordDecision(ddbClient, TABLE_NAME, record),
+          recordDecision(ddbClient, TABLE_NAME, decisionRecord),
         )
       }
       logger.removeKeys(['documentId', 'tenantId'])

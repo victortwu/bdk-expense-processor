@@ -34,6 +34,7 @@ const isValid = (p: MetricPoint): boolean =>
   !!p &&
   typeof p.name === 'string' &&
   p.name !== '' &&
+  typeof p.unit === 'string' &&
   Object.hasOwn(UNITS, p.unit) &&
   Number.isFinite(p.value) &&
   p.value >= 0 &&
