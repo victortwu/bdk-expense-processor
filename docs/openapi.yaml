@@ -1123,6 +1123,7 @@ components:
           type: string
     DecidedBy:
       type: object
+      additionalProperties: false
       description: The machine decision recorded when the pipeline last processed the document. Later human actions (correct and submit, skip, set account) do not change it. Fixed enums only, never document text. Absent for expenses processed before it was recorded.
       required: [stage, action, reasonCode]
       properties:

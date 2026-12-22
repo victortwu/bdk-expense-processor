@@ -5,6 +5,19 @@ import { decisionKey } from '../../shared/keys'
 import { safelyRead } from '../../shared/utils/safely'
 import { TABLE_NAME } from '../constants'
 
+const REQUIRED = ['stage', 'action', 'reasonCode'] as const
+const OPTIONAL = ['guard', 'outcome'] as const
+
+/** The stored decidedBy reduced to its documented string fields, or undefined when it is not one. */
+const pickDecidedBy = (value: unknown): Record<string, string> | undefined => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const v = value as Record<string, unknown>
+  if (!REQUIRED.every((k) => typeof v[k] === 'string')) return undefined
+  return Object.fromEntries(
+    [...REQUIRED, ...OPTIONAL].filter((k) => typeof v[k] === 'string').map((k) => [k, v[k]]),
+  ) as Record<string, string>
+}
+
 export const getExpense: ApiHandler = async (event, ddbClient) => {
   const documentId = event.pathParameters?.documentId
 
@@ -26,11 +39,9 @@ export const getExpense: ApiHandler = async (event, ddbClient) => {
       )
       return Item
     })
-    const decidedBy = decision?.decidedBy
-    const isObject =
-      typeof decidedBy === 'object' && decidedBy !== null && !Array.isArray(decidedBy)
+    const decidedBy = pickDecidedBy(decision?.decidedBy)
 
-    return respond(200, isObject ? { ...expense, decidedBy } : expense)
+    return respond(200, decidedBy ? { ...expense, decidedBy } : expense)
   } catch (err) {
     console.error('Error getting expense:', err)
     return respond(500, { message: 'Failed to get expense' })

@@ -32,7 +32,7 @@ Accrual policy: the bill is the booking event. Reminders and statements never bo
 
 ## Decision record
 
-For each document it processes, the event handler also writes a `DOC#{documentId}/decision` item next to the expense row: the intent model's answer before any rule override, and `decidedBy` (stage, action, reason code and the guard that fired). `GET /expenses/{documentId}` returns `decidedBy`; list and stats responses do not. The write happens after the booking attempt, the handler waits for it at most 2 seconds, and it is best effort: if it fails, the booking and the expense row are unchanged.
+For each document whose booking state it writes, the event handler also writes a `DOC#{documentId}/decision` item next to the expense row: the intent model's answer before any rule override, and `decidedBy` (stage, action, reason code and the guard that fired). `GET /expenses/{documentId}` returns `decidedBy` (only its documented fields); list and stats responses do not. The write happens after the booking attempt, the handler waits for it at most 2 seconds, and it is best effort: if it fails, the booking and the expense row are unchanged.
 
 ## Safety model
 
