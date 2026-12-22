@@ -1,11 +1,16 @@
 import { logger } from './logger'
+import { emitMetrics, serviceFromEnv } from '../metrics/emitMetrics'
 
 /** A sentinel no real value can equal. */
 const TIMEOUT = Symbol('timeout')
 
 /** Even the log line must not escape. */
-const warn = (label: string, errorName: string): void => {
+const warn = (label: string, errorName: string, countFailure: boolean): void => {
   try {
+    const service = serviceFromEnv()
+    if (countFailure && service) {
+      emitMetrics(service, [{ name: 'ObservabilityWriteFailed', unit: 'Count', value: 1 }])
+    }
     logger.warn(label, { errorName })
   } catch {
     // nothing left to report to
@@ -19,14 +24,25 @@ const warn = (label: string, errorName: string): void => {
  * `ObservabilityTimeout` and returns; `fn` is not cancelled, its late outcome is ignored.
  */
 export const safely = async (label: string, fn: () => unknown, timeoutMs = 2000): Promise<void> => {
-  await safelyRead(label, fn, timeoutMs)
+  await run(label, fn, timeoutMs, true)
 }
 
-/** Same guarantees as `safely`, for a best-effort read: the value, or undefined after a logged failure. */
-export const safelyRead = async <T>(
+/**
+ * Same guarantees as `safely`, for a best-effort read: the value, or undefined after a logged failure.
+ * A failed read is not counted as `ObservabilityWriteFailed`.
+ */
+export const safelyRead = <T>(
   label: string,
   fn: () => Promise<T> | T,
   timeoutMs = 2000,
+): Promise<T | undefined> => run(label, fn, timeoutMs, false)
+
+/** `countFailure` also emits `ObservabilityWriteFailed` (D14), for writes only. */
+const run = async <T>(
+  label: string,
+  fn: () => Promise<T> | T,
+  timeoutMs: number,
+  countFailure: boolean,
 ): Promise<T | undefined> => {
   let timer: NodeJS.Timeout | undefined
   const timedOut = new Promise<typeof TIMEOUT>((resolve) => {
@@ -37,10 +53,10 @@ export const safelyRead = async <T>(
     const work = (async () => fn())()
     work.catch(() => undefined) // a late rejection after the timeout must not go unhandled
     const result = await Promise.race([work, timedOut])
-    if (result === TIMEOUT) warn(label, 'ObservabilityTimeout')
+    if (result === TIMEOUT) warn(label, 'ObservabilityTimeout', countFailure)
     else return result
   } catch (err) {
-    warn(label, err instanceof Error ? err.name : 'UnknownError')
+    warn(label, err instanceof Error ? err.name : 'UnknownError', countFailure)
   } finally {
     clearTimeout(timer)
   }
