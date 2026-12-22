@@ -623,6 +623,40 @@ describe('F6 api: bulk', () => {
 })
 
 describe('F6 api: end to end with the real machine record', () => {
+  it('documented: once per flip, not once per document', async () => {
+    // A document that was already flipped once (an earlier human action, metric already emitted), then
+    // reprocessed: the machine record is rewritten with a newer recordedAt, so isHumanOverride is false
+    // again. The next human booking action flips it a second time, and a second HumanOverride goes out.
+    const table = boot([state(DOC_ID), machine(DOC_ID, 'auto')])
+    await submitExpenses(evt({ documentIds: [DOC_ID] }), ddb) // flip 1
+    expect(overrideTotal()).toBe(1)
+    expect(humanActionsOf(table)).toHaveLength(1)
+
+    // reprocess: new recordedAt/decidedBy (humanActions are kept), state back to ready
+    const rewrittenAt = new Date(Date.now() + 150).toISOString()
+    table.store.set(`DOC#${DOC_ID}|decision`, {
+      ...table.store.get(`DOC#${DOC_ID}|decision`)!,
+      recordedAt: rewrittenAt,
+      decidedBy: { stage: 'intent', action: 'auto', reasonCode: 'bill' },
+    })
+    table.store.set(`DOC#${DOC_ID}|state`, state(DOC_ID))
+    await new Promise((r) => setTimeout(r, 250)) // the next human action is strictly later than rewrittenAt
+    emf.clear()
+
+    await submitExpenses(evt({ documentIds: [DOC_ID] }), ddb) // flip 2
+
+    expect(humanActionsOf(table)).toHaveLength(2)
+    expect(overrideTotal()).toBe(1) // a second metric for the same document
+    expect(overrides()[0].dims.Vendor).toBe('franz-bakery')
+
+    // a third action while still an override does not flip again
+    emf.clear()
+    table.store.set(`DOC#${DOC_ID}|state`, state(DOC_ID))
+    await submitExpenses(evt({ documentIds: [DOC_ID] }), ddb)
+    expect(humanActionsOf(table)).toHaveLength(3)
+    expect(overrideTotal()).toBe(0)
+  })
+
   it('20. cap reached (50 entries): the write is dropped silently, no HumanOverride and no ObservabilityWriteFailed', async () => {
     const entries = Array.from({ length: 50 }, () => ({
       action: 'skip',

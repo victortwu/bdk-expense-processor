@@ -256,6 +256,25 @@ describe('F6 emitter: empty and invalid input', () => {
     expect(emf.metrics().map((m) => m.name)).toEqual(['Good'])
   })
 
+  it.each(['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf'])(
+    '14b. unit %s (an inherited property name, not an own unit) is dropped; its valid siblings in the same dimension set are still emitted',
+    (unit) => {
+      const dims = { Action: 'auto' }
+      expect(() =>
+        emitMetrics('api', [
+          count('SiblingBefore', dims),
+          { name: 'Bad', unit: unit as never, value: 1, dimensions: dims },
+          count('SiblingAfter', dims),
+        ]),
+      ).not.toThrow()
+
+      expect(emf.metrics('Bad')).toHaveLength(0)
+      expect(emf.metrics('SiblingBefore')).toHaveLength(1)
+      expect(emf.metrics('SiblingAfter')).toHaveLength(1)
+      expect(emf.metrics('SiblingBefore')[0].dims.Action).toBe('auto')
+    },
+  )
+
   it('15. garbage in place of the list (null, undefined, points that are not objects) never throws', () => {
     expect(() => emitMetrics('api', null as never)).not.toThrow()
     expect(() => emitMetrics('api', undefined as never)).not.toThrow()

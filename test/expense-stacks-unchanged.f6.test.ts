@@ -1,4 +1,11 @@
 /**
+ * TEMPORARY: this guard is for the F6 PR only. Delete this file and test/fixtures/f5-stack-baseline/ after
+ * the PR merges. It is brittle across aws-cdk-lib bumps by design (any synthesized-template change fails it).
+ *
+ * Baseline: test/fixtures/f5-stack-baseline/*.json were produced with F6_WRITE_BASELINE=1 (see below) from the
+ * synthesized Beta and Prod event and api stacks, 64-hex asset hashes normalised to <asset-hash>, and verified
+ * against the F5 worktree (commit 0a09624, which has no observability stack) by running this same comparison there.
+ *
  * F6 (#21) guard: the event and API stacks must NOT change (alarms live in a NEW stack, spec 7a, D10).
  *
  * How: the synthesized Beta and Prod event/api templates are compared with snapshots taken at the F5

@@ -7,16 +7,20 @@
  * lib/create-stacks.ts: each returned element is { event, api, observability? }; `observability` is set
  * only for stages with `alarms: true` (Prod). config.ts gets `alarms?: boolean` (already added in the RED commit).
  *
- * Alarms (7 in all; thresholds PROVISIONAL per spec; namespace ExpenseProcessor; Environment = lower-cased stage;
+ * Alarms (8 in all; thresholds PROVISIONAL per spec; namespace ExpenseProcessor; Environment = lower-cased stage;
  * TreatMissingData notBreaching; NO alarm actions; the stack holds only CloudWatch alarms and one anomaly detector):
- *   1. ledger failure rate: metric math IF(attempted >= 5, 100 * failed / attempted, 0) >= 20, Period 300, 3 of 3
- *      (LedgerWriteFailed / LedgerWriteAttempted, Sum, dims Service=event-handler, Environment=prod)
+ *   1. ledger failure rate: metric math IF(attempted >= 5, 100 * FILL(failed, 0) / attempted, 0) >= 20, Period 300, 3 of 3
+ *      (LedgerWriteFailed / LedgerWriteAttempted, Sum, dims Service=event-handler, Environment=prod).
+ *      FILL makes a period with attempts but no failures evaluate to an explicit 0.
+ *   1b. ledger failure count: LedgerWriteFailed Sum >= 3 in a 60 min period, 1 of 1 (the low-volume case where
+ *      the rate alarm's attempted >= 5 guard never opens)
  *   2-3. ParseFailure Sum >= 3 in 15 min, one alarm per LlmCall (intent, line_items), dims +LlmCall
  *   4. ModelThrottled Sum >= 5 in 5 min, dims Service=event-handler, Environment=prod (rollup set, see points test 21)
  *   5-6. ObservabilityWriteFailed Sum >= 1 in each of 3 consecutive 15 min periods, one alarm per emitting Service
  *        (event-handler and api; CloudWatch alarms cannot aggregate over a dimension)
- *   7. needs_review jump: anomaly detection band 2 on BookingDecision Sum, dims Service=event-handler, Environment=prod,
- *      Action=review: an AWS::CloudWatch::AnomalyDetector plus an alarm on GreaterThanUpperThreshold.
+ *   7. needs_review jump: anomaly detection band 3 (low volume, so a wider band) on BookingDecision Sum, dims Service=event-handler, Environment=prod,
+ *      Action=review: an AWS::CloudWatch::AnomalyDetector plus an alarm on GreaterThanUpperThreshold;
+ *      the alarm DependsOn the detector.
  */
 import * as cdk from 'aws-cdk-lib'
 import { Template } from 'aws-cdk-lib/assertions'
@@ -109,8 +113,8 @@ describe('F6 ExpenseObservabilityStack (Prod)', () => {
     t.resourceCountIs('AWS::SNS::Topic', 0)
   })
 
-  it('2. exactly 7 alarms and 1 anomaly detector', () => {
-    t.resourceCountIs('AWS::CloudWatch::Alarm', 7)
+  it('2. exactly 8 alarms and 1 anomaly detector', () => {
+    t.resourceCountIs('AWS::CloudWatch::Alarm', 8)
     t.resourceCountIs('AWS::CloudWatch::AnomalyDetector', 1)
   })
 
@@ -125,7 +129,7 @@ describe('F6 ExpenseObservabilityStack (Prod)', () => {
       expect(a.Properties.AlarmName).not.toContain('\u2014')
       names.add(a.Properties.AlarmName)
     }
-    expect(names.size).toBe(7)
+    expect(names.size).toBe(8)
   })
 
   it('4. every metric of every alarm is in namespace ExpenseProcessor, Environment prod, Service event-handler or api, dims start Service, Environment', () => {
@@ -139,7 +143,7 @@ describe('F6 ExpenseObservabilityStack (Prod)', () => {
     }
   })
 
-  it('5. ledger failure rate: IF(attempted >= 5, 100 * failed / attempted, 0) >= 20, 5 min periods, 3 of 3', () => {
+  it('5. ledger failure rate: IF(attempted >= 5, 100 * FILL(failed, 0) / attempted, 0) >= 20, 5 min periods, 3 of 3', () => {
     const rate = alarms(t).filter(
       (a) =>
         Array.isArray(a.Properties.Metrics) &&
@@ -163,15 +167,31 @@ describe('F6 ExpenseObservabilityStack (Prod)', () => {
     }
     const expr = qs.find((q) => q.expression && /IF\(/.test(q.expression))!
     expect(expr).toBeDefined()
-    const m = /IF\(\s*(\w+)\s*>=\s*5\s*,\s*100\s*\*\s*(\w+)\s*\/\s*(\w+)\s*,\s*0\s*\)/.exec(
-      expr.expression!,
-    )
+    // Assertion changed for the FILL decision: the numerator is FILL(failed, 0), not the bare series, so a
+    // period with attempts but no LedgerWriteFailed datapoint evaluates to an explicit 0.
+    const m =
+      /IF\(\s*(\w+)\s*>=\s*5\s*,\s*100\s*\*\s*FILL\(\s*(\w+)\s*,\s*0\s*\)\s*\/\s*(\w+)\s*,\s*0\s*\)/.exec(
+        expr.expression!,
+      )
+    expect(expr.expression).toContain('FILL(')
     expect(m).not.toBeNull()
     expect(m![1]).toBe(attempted.id)
     expect(m![3]).toBe(attempted.id)
     expect(m![2]).toBe(failed.id)
     expect(expr.returnData).not.toBe(false) // the expression is the alarmed series
     expect(qs.filter((q) => q.id !== expr.id).every((q) => q.returnData === false)).toBe(true)
+  })
+
+  it('5b. ledger failure count: LedgerWriteFailed Sum >= 3 in one 60 min period, 1 of 1, notBreaching (low-volume catch)', () => {
+    const p = findPlain(t, 'LedgerWriteFailed', BASE)
+    expect(p.Namespace).toBe('ExpenseProcessor')
+    expect(p.Statistic).toBe('Sum')
+    expect(p.Period).toBe(3600)
+    expect(p.EvaluationPeriods).toBe(1)
+    expect(p.DatapointsToAlarm).toBe(1)
+    expect(p.Threshold).toBe(3)
+    expect(p.ComparisonOperator).toBe('GreaterThanOrEqualToThreshold')
+    expect(p.TreatMissingData).toBe('notBreaching')
   })
 
   it.each(['intent', 'line_items'])(
@@ -209,7 +229,7 @@ describe('F6 ExpenseObservabilityStack (Prod)', () => {
     },
   )
 
-  it('9. needs_review jump: anomaly detector on BookingDecision{Action=review} Sum, plus an alarm on the upper band (2)', () => {
+  it('9. needs_review jump: anomaly detector on BookingDecision{Action=review} Sum, plus an alarm on the upper band (3)', () => {
     const dets = Object.values(t.findResources('AWS::CloudWatch::AnomalyDetector')) as Json[]
     const d = dets[0].Properties
     expect(d.Namespace).toBe('ExpenseProcessor')
@@ -228,8 +248,20 @@ describe('F6 ExpenseObservabilityStack (Prod)', () => {
     expect(metric.dims).toEqual({ ...BASE, Action: 'review' })
     expect(metric.stat).toBe('Sum')
     const bandExpr = qs.find((q) => q.expression?.includes('ANOMALY_DETECTION_BAND'))!
-    expect(bandExpr.expression).toMatch(/ANOMALY_DETECTION_BAND\(\s*\w+\s*,\s*2\s*\)/)
+    // Band 3, not 2: BookingDecision{review} is low volume, so a wider band avoids noise (decision of the F6 review).
+    expect(bandExpr.expression).toMatch(/ANOMALY_DETECTION_BAND\(\s*\w+\s*,\s*3\s*\)/)
     expect(p.ThresholdMetricId).toBe(bandExpr.id)
+  })
+
+  it('9b. the anomaly alarm DependsOn the AnomalyDetector (the band exists before the alarm evaluates)', () => {
+    const detectorIds = Object.keys(t.findResources('AWS::CloudWatch::AnomalyDetector'))
+    expect(detectorIds).toHaveLength(1)
+    const band = alarms(t).filter((a) =>
+      JSON.stringify(a.Properties).includes('ANOMALY_DETECTION_BAND'),
+    )
+    expect(band).toHaveLength(1)
+    const dependsOn = ([] as string[]).concat(band[0].DependsOn ?? [])
+    expect(dependsOn).toContain(detectorIds[0])
   })
 
   it('10. only the BookingDecision, ledger, ParseFailure, ModelThrottled and ObservabilityWriteFailed metrics are alarmed (no per-reason or per-vendor alarm)', () => {

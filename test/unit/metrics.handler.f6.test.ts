@@ -16,6 +16,8 @@
  */
 import { captureEmf, setKey, type EmfCapture } from '../helpers/emf'
 import { Metrics } from '@aws-lambda-powertools/metrics'
+import * as bookExpenseModule from '../../lambdas/shared/booking/bookExpense'
+import * as pointsModule from '../../lambdas/shared/metrics/points'
 import {
   DETAIL,
   DOC_ID,
@@ -58,6 +60,7 @@ afterEach(() => {
   delete process.env.AWS_LAMBDA_FUNCTION_NAME
 })
 
+const ISO = /\d{4}-\d\d-\d\dT[\d:.]+Z/g
 const ROLLUP = 'Service,Environment'
 const INV_KEY = `CHARGE#${VENDOR_ID}#INV#INV-1001`
 const emissionWarns = () => warnSpy.mock.calls.filter((c) => c[0] === 'Metrics emission failed')
@@ -679,4 +682,103 @@ describe('F6 handler: no document text, ids or amounts in any metric (REQ-OBS-6)
       }
     },
   )
+})
+
+describe('F6 handler: a run that throws after the commit emits no decision metrics (redelivery counts)', () => {
+  const DECISION_METRICS = [
+    'BookingDecision',
+    'GuardFired',
+    'LedgerWriteAttempted',
+    'LedgerWriteFailed',
+    'DuplicateSkipped',
+    'NoInvoiceNumberOverride',
+  ]
+  const throwers: [string, () => jest.SpyInstance, string][] = [
+    [
+      'reportOutcome throws (duplicate without existingPurchaseId)',
+      () =>
+        jest
+          .spyOn(bookExpenseModule, 'bookExpense')
+          .mockResolvedValue({ kind: 'duplicate' } as never),
+      'Charge reserved by another in-flight booking',
+    ],
+    [
+      'bookExpense rejects',
+      () =>
+        jest
+          .spyOn(bookExpenseModule, 'bookExpense')
+          .mockRejectedValue(new Error('SYNTHETIC-BOOK-BOOM')),
+      'SYNTHETIC-BOOK-BOOM',
+    ],
+  ]
+
+  it.each(throwers)(
+    '25. %s: the throwing delivery emits no decision metric; the stored decision is as in F5; the redelivery counts exactly once',
+    async (_n, arm, message) => {
+      const table = setup()
+      modelSays(bill())
+      const spy = arm()
+
+      await expect(invoke()).rejects.toThrow(message)
+
+      // decision RECORD: unchanged vs F5 (written, committed, no ledger)
+      const first = decisionItem(table)
+      expect(first?.decidedBy).toMatchObject({ action: 'auto', reasonCode: 'bill' })
+      expect(Object.keys(first ?? {})).not.toContain('ledger')
+      // metrics: none of the decision family
+      for (const name of DECISION_METRICS) expect(emf.metrics(name)).toHaveLength(0)
+      // LLM metrics are still emitted at call time
+      expect(emf.metrics('ModelLatency')).toHaveLength(1)
+
+      // redelivery with the mock restored
+      spy.mockRestore()
+      await invoke()
+
+      expect(table.get(DOC_PK, 'state')?.status).toBe('submitted')
+      expect(total('BookingDecision', ROLLUP)).toBe(1)
+      expect(total('BookingDecision', `${ROLLUP},Action`, { Action: 'auto' })).toBe(1)
+      expect(total('LedgerWriteAttempted', ROLLUP)).toBe(1)
+      expect(purchasePosts()).toBe(1)
+    },
+  )
+
+  it('26. a throttled-then-thrown run still emits ModelLatency/ModelThrottled and no decision metric (unchanged)', async () => {
+    setup()
+    bedrockMock
+      .on(InvokeModelCommand)
+      .rejects(Object.assign(new Error('x'), { name: 'ThrottlingException' }))
+
+    await expect(invoke()).rejects.toBeDefined()
+
+    expect(emf.metrics('ModelLatency')).toHaveLength(1)
+    expect(total('ModelThrottled', ROLLUP)).toBe(1)
+    for (const name of DECISION_METRICS) expect(emf.metrics(name)).toHaveLength(0)
+  })
+})
+
+describe('F6 handler: metrics emission and the decision write are independent steps', () => {
+  it('27. decisionPoints throws: the decision record is STILL written and the booking is identical to a clean run', async () => {
+    const okTable = setup()
+    modelSays(bill())
+    await invoke()
+    const expected = runFingerprint(okTable)
+    const okDecision = JSON.stringify(decisionItem(okTable)).replace(ISO, '<ts>')
+
+    resetMocks()
+    emf.clear()
+    const table = setup()
+    modelSays(bill())
+    jest.spyOn(pointsModule, 'decisionPoints').mockImplementation(() => {
+      throw new Error('SYNTHETIC points bug')
+    })
+
+    await expect(invoke()).resolves.toBeUndefined()
+
+    expect(decisionItem(table)).toBeDefined()
+    expect(JSON.stringify(decisionItem(table)).replace(ISO, '<ts>')).toBe(okDecision)
+    expect(runFingerprint(table)).toEqual(expected)
+    expect(table.get(DOC_PK, 'state')?.status).toBe('submitted')
+    expect(purchasePosts()).toBe(1)
+    expect(emf.metrics('BookingDecision')).toHaveLength(0)
+  })
 })
