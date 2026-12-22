@@ -128,8 +128,9 @@ redefine it (for example the vendor resolution path). PRD change first.
   `bookExpense` outcome kind returned by `bookReady`, `at` = the time `bookExpense` returned, before
   alerts are emitted; replaced as a whole, absent when no booking was attempted). `ledger` is the
   result of the LAST booking attempt: a later committing run that attempts no booking leaves it in
-  place, while `decidedBy` is the latest run's decision) and `vendorKey` (the rule slug when a vendor rule was found, else `Other`) in the same
-  single flat SET as the other machine fields (D2).
+  place, while `decidedBy` is the latest run's decision. It also stores `vendorKey` (the rule slug
+  when a vendor rule was found, else `Other`). Both go in the same single flat SET as the other
+  machine fields (D2).
   Human contract: each API action that took effect appends ONE `{ action, at, ledgerResult? }` to
   `humanActions` on the decision item with one `UpdateCommand` (`list_append(if_not_exists(...))`,
   `documentId` via `if_not_exists`, cap 50 via `ConditionExpression`; a write past the cap is dropped
@@ -143,11 +144,14 @@ redefine it (for example the vendor resolution path). PRD change first.
   skipped), `approve_vendor` (transition succeeded). `ledgerResult` is the booking outcome kind
   (`submitted`, `failed`, `duplicate`, `conflict`); a `refused` outcome, a 4xx pre-check or a throwing
   booking records nothing. No request free text is stored; `GET /expenses/{id}` is unchanged.
-  Override (`isHumanOverride` in `lambdas/shared/expense/overrides.ts`): a known human action after a
-  machine `auto` decision; a human booking action (any `ledgerResult`) after a machine `skip` (a
-  human skip agrees with a machine skip); or a human booking action with `ledgerResult: submitted`
-  after a machine `review` or `hold`. Per-vendor override rate: Scan items with `sk = 'decision'` and pass them
-  to `overrideRateByVendor` (`{ decided, overridden, rate }` per `vendorKey`). F6 emits the
+  Override (`isHumanOverride` in `lambdas/shared/expense/overrides.ts`): a known human action after the
+  machine decision (`recordedAt`) on a machine `auto` decision; a human booking action (any
+  `ledgerResult`) after the machine decision (`recordedAt`) on a machine `skip` (a human skip agrees
+  with a machine skip); or a human booking action with `ledgerResult: submitted` after the machine
+  decision (`recordedAt`) on a machine `review` or `hold`. Actions at or before `recordedAt`, or
+  without a parseable `at`, do not count; when `recordedAt` is missing or unparseable every action
+  counts. Per-vendor override rate: Scan items with `sk = 'decision'` and pass them to
+  `overrideRateByVendor` (`{ decided, overridden, rate }` per `vendorKey`). F6 emits the
   `HumanOverride{Vendor}` metric.
 - F6: Powertools Metrics (`@aws-lambda-powertools/metrics`, same version as the logger), namespace
   `ExpenseProcessor`, catalogue in `metrics-naming.md`. Emission wrapped like D2. Alarms (Prod
