@@ -12,8 +12,10 @@ export interface ExpenseObservabilityStackProps extends cdk.StackProps {
  * change. Created for Prod only (`createStacks`). Metric names and dimension sets: spec section 7a.
  *
  * PROVISIONAL: every threshold below is a first guess, to be tuned from Beta and early Prod data (Victor).
- * Each alarm has a minimum-volume guard (a Sum threshold, or the `attempted >= 5` guard). No alarm
- * action: no notification target exists yet, so alarms only change state.
+ * Each alarm has a minimum-volume guard (a Sum threshold, or the `attempted >= 5` guard). The rate alarm
+ * needs about 15 attempts in 15 minutes to open, so `LedgerFailureCount` (3 failures in 60 minutes)
+ * covers low volume. The anomaly alarm stays INSUFFICIENT_DATA while the detector trains (about two weeks).
+ * No alarm action: no notification target exists yet, so alarms only change state.
  */
 export class ExpenseObservabilityStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: ExpenseObservabilityStackProps) {
@@ -50,7 +52,7 @@ export class ExpenseObservabilityStack extends cdk.Stack {
     alarm(
       'LedgerFailureRate',
       new cw.MathExpression({
-        expression: 'IF(attempted >= 5, 100 * failed / attempted, 0)',
+        expression: 'IF(attempted >= 5, 100 * FILL(failed, 0) / attempted, 0)',
         usingMetrics: {
           attempted: sum('LedgerWriteAttempted', 5),
           failed: sum('LedgerWriteFailed', 5),
@@ -60,6 +62,8 @@ export class ExpenseObservabilityStack extends cdk.Stack {
       20,
       3,
     )
+    // Low volume: the rate alarm needs attempted >= 5 in each of 3 periods (about 15 attempts in 15 minutes).
+    alarm('LedgerFailureCount', sum('LedgerWriteFailed', 60), 3)
     for (const LlmCall of ['intent', 'line_items']) {
       alarm(`ParseFailure-${LlmCall}`, sum('ParseFailure', 15, { LlmCall }), 3)
     }
@@ -74,9 +78,9 @@ export class ExpenseObservabilityStack extends cdk.Stack {
       )
     }
 
-    // needs_review jump: anomaly band 2 on BookingDecision{Action=review}.
+    // needs_review jump: anomaly band 3 (low volume, so a wider band) on BookingDecision{Action=review}.
     const review = sum('BookingDecision', 60, { Action: 'review' })
-    new cw.CfnAnomalyDetector(this, 'NeedsReviewDetector', {
+    const detector = new cw.CfnAnomalyDetector(this, 'NeedsReviewDetector', {
       namespace: 'ExpenseProcessor',
       metricName: 'BookingDecision',
       stat: 'Sum',
@@ -85,13 +89,14 @@ export class ExpenseObservabilityStack extends cdk.Stack {
         value: String(value),
       })),
     })
-    new cw.AnomalyDetectionAlarm(this, 'NeedsReviewJump', {
+    const jump = new cw.AnomalyDetectionAlarm(this, 'NeedsReviewJump', {
       alarmName: `${stageName}-BDK-ExpenseProcessor-NeedsReviewJump`,
       metric: review,
-      stdDevs: 2,
+      stdDevs: 3,
       evaluationPeriods: 1,
       comparisonOperator: cw.ComparisonOperator.GREATER_THAN_UPPER_THRESHOLD,
       treatMissingData: cw.TreatMissingData.NOT_BREACHING,
     })
+    jump.node.addDependency(detector) // the band must exist before the alarm evaluates
   }
 }
