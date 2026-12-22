@@ -109,12 +109,13 @@ Exposed as `decidedBy` on `GET /expenses/{documentId}` (D7) and in `docs/openapi
 - A whitespace-only profile counts as a profile (classifyIntent tests truthiness). `invoiceNumberChanged` is true when the override cleared a model invoice number OR at least one referenced number. With `noInvoiceNumber` and missing extracted text, `overrides` is `{ noInvoiceNumberApplied: true, invoiceNumberChanged: false }` with no hash.
 - `ruleVersion`: deferred to E4 (REQ-RULE-2). Rules have no versions today (`sk: 'v0'`); not stored.
 
-## 6. F4 (#19): processing context (REQ-OBS-4), outline
+## 6. F4 (#19): processing context (REQ-OBS-4), implemented (green)
 
 `llm.intent` and `llm.line_items`: `{ modelId, promptHash, latencyMs, parseFailed, errorName? }`.
 `promptHash` = first 16 hex chars of SHA-256 of the effective system prompt. Measured by a thin
 `timedModelCall` wrapper around the existing `bedrockClient.send` calls; recording is wrapped and
-rethrows the original error unchanged. Prompt text is not edited.
+rethrows the original error unchanged. Prompt text is not edited. `parseFailed` is true exactly when
+the parser took its fallback path (tagged by `asParseFallback`, read by `isParseFallback`).
 
 **Gap (needs Victor):** REQ-OBS-4 asks for "the catalog match score versus `matchThreshold`", but no
 code computes a match score; `matchThreshold` is defined in `ConfigDefaults` and never read. F4

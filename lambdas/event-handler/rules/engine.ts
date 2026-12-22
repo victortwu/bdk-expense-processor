@@ -54,7 +54,16 @@ export interface ApplyRulesParams {
 }
 
 export const applyRules = async (params: ApplyRulesParams): Promise<RuleResult> => {
-  const { detail, extractedText, isMultiLine, qboVendorId, qboVendorRef, rule, config, onLlmTrace } = params
+  const {
+    detail,
+    extractedText,
+    isMultiLine,
+    qboVendorId,
+    qboVendorRef,
+    rule,
+    config,
+    onLlmTrace,
+  } = params
 
   let result: RuleResult
 
@@ -68,10 +77,24 @@ export const applyRules = async (params: ApplyRulesParams): Promise<RuleResult> 
         result = amountRange(detail, rule.config, rule, config)
         break
       default:
-        result = await inferStrategy(detail, extractedText, isMultiLine, qboVendorId, config, onLlmTrace)
+        result = await inferStrategy(
+          detail,
+          extractedText,
+          isMultiLine,
+          qboVendorId,
+          config,
+          onLlmTrace,
+        )
     }
   } else {
-    result = await inferStrategy(detail, extractedText, isMultiLine, qboVendorId, config, onLlmTrace)
+    result = await inferStrategy(
+      detail,
+      extractedText,
+      isMultiLine,
+      qboVendorId,
+      config,
+      onLlmTrace,
+    )
   }
 
   // Stamp the QBO vendor ref onto the payload if ready

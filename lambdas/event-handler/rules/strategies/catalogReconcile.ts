@@ -20,7 +20,11 @@ export const catalogReconcile = async (
   const catchAllAccount = categoryToAccount['other'] || config.catchAllAccountRef
 
   // 1. Extract structured data via Bedrock (subtraction-based prompt)
-  const extraction = await extractLineItems(extractedText, rule?.config.extractionPrompt, onLlmTrace)
+  const extraction = await extractLineItems(
+    extractedText,
+    rule?.config.extractionPrompt,
+    onLlmTrace,
+  )
 
   if (!extraction.grandTotal || extraction.grandTotal <= 0) {
     return {
