@@ -143,6 +143,7 @@ export const handler: SQSHandler = async (event) => {
         // Rejected (a human hold or a terminal state won): alert nobody about a write that did not happen.
         if (!savedNewVendor) continue
         trace.committed = true
+        trace.vendorNotFound = true
 
         await emitNotification({
           type: 'new_vendor',
@@ -185,6 +186,7 @@ export const handler: SQSHandler = async (event) => {
 
         invoiceNumber = intent.invoiceNumber
         trace.intent = raw
+        trace.gate = outcome
 
         if (outcome.action !== 'book') {
           const stateOverride = mapOutcomeToState(outcome)
@@ -225,6 +227,12 @@ export const handler: SQSHandler = async (event) => {
         rule: vendorRule,
         config,
       })
+      trace.rules = {
+        status: ruleResult.status,
+        needsInputType: ruleResult.needsInputType,
+        hasPayload: !!ruleResult.qboPayload,
+        autoSubmit: vendorRule?.autoSubmit !== false,
+      }
 
       // ─── 8. Persist the decision, then book ────────────────────────────────
       // The state (incl. the prebuilt qboPayload, so a later bulk Submit/Retry works) is
