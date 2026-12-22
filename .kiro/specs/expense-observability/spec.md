@@ -1,0 +1,140 @@
+# Spec: Expense observability (Epic F, bdk-expense-processor#15)
+
+**Source PRD:** `../platform-improvements/prd.md` section 5.1, REQ-OBS-1 to REQ-OBS-9.
+**Metrics naming:** `../platform-improvements/metrics-naming.md` (branch `docs/metrics-naming`).
+**Status:** Draft. Decisions D1-D7 are fixed for F1-F5. F6-F8 are specified just in time (sections 6-8).
+
+## 0. Safety contract (applies to every F issue)
+
+Prod is live and every booking is a real ledger write. All Epic F code is additive:
+
+1. **No behavior change.** Prompts, rules, `decideBooking`, ingestion, the event stack wiring, the
+   `DOC#{id}/state` item and every API response field that exists today stay byte-for-byte the same.
+   `decideBooking.ts` and the prompt strings are not edited.
+2. **Isolation.** Observability data is written by a separate call that is wrapped (`safely`): any
+   error (DynamoDB, marshalling, a bug in a builder) is logged once at WARN as `Observability write failed` with
+   `errorName` only, and is swallowed. It never throws, never changes control flow, never changes
+   what the booking path writes, and is never awaited before a ledger write.
+3. **No document text** in metrics or dimensions. The stored record may hold the model's rationale
+   (capped) because it lives in the private table, not in a log or a metric.
+4. Each F issue ships a negative test: the observability write rejects, and the booking (QBO POST,
+   CHARGE# marker, DOC# state, notifications, SQS ack) is identical to a run without Epic F.
+
+## 1. Decisions
+
+| Id | Decision | Why |
+|---|---|---|
+| D1 | Store observability on a **separate item** `{pk: DOC#{id}, sk: 'decision'}` (builder `decisionKey` in `lambdas/shared/keys.ts`). It has no `status` and no `updatedAt` attribute. | The state item is the booking source of truth; nothing in Epic F writes to it. Scans filter `sk = 'state'`, and the `ByStatus` GSI needs `status`+`updatedAt`, so list, stats and the GSI do not see the new item. State item size does not grow. |
+| D2 | The pipeline writes the machine fields with **one `UpdateCommand` (SET) per processed record**, issued once in the per-record `finally`, only when this run's pipeline state write succeeded. | One write per record, after the booking finished (cannot delay or alter it). SET (not Put) keeps human-action fields (F5). Human-hold and idempotency skips write nothing, so the machine decision survives human edits. |
+| D3 | The per-record facts are collected in memory (`DecisionTrace`) while the handler runs. In `finally`, `safely` runs `toDecisionRecord(trace)` (undefined when nothing should be written) and `recordDecision(ddb, table, record)`. `safely` is bounded at 2000 ms: on timeout it logs `ObservabilityTimeout` and returns (worst case +2 s per record, batch size 1, Lambda timeout 60 s), and it swallows every error including a failing log call. Each pipeline write sets the full machine field set, so no field from an earlier run survives except human-owned ones (F5). The record type never contains `pk`/`sk`. | Keeps `index.ts` changes to a few `trace.x = ...` lines; the builder and writer are pure/unit-testable. |
+| D4 | `decidedBy` is derived **outside** `decideBooking` by a pure mapper from its `BookingOutcome` (and from the vendor and rules stages). Unknown reason strings map to `other`. | `decideBooking` is not edited; the reason-code set stays a bounded enum for metrics. |
+| D5 | Stage-2 raw output (F1) is the parsed `classifyIntent` result **before** the `noInvoiceNumber` override. Raw model text is not stored. | REQ-OBS-1 asks for the result before overrides; raw text can echo document text. |
+| D6 | Size caps: `intentRationale` 1000 chars, `referencedInvoiceNumbers` 50 entries of 64 chars, invoice number 64 chars. Capping truncates (no ellipsis) so that both code points and UTF-16 units are within the cap and a surrogate pair is never split; references beyond 50 are dropped. Caps apply to the stored record only, never to what `decideBooking` sees. Absent optional values are omitted, never `undefined` (the DocumentClient has no `removeUndefinedValues`). | Bounded item size (AC "record size growth checked"); a test asserts a worst-case record is < 8 KB. |
+| D7 | `getExpense` returns the existing state body plus an optional `decidedBy` (F2) read from the decision item. If that read fails or the item is absent, the field is omitted and the response is otherwise unchanged (still 200). | REQ-OBS-2 requires exposure on the detail endpoint; the extra read must not break the endpoint. |
+
+## 2. The decision record
+
+```ts
+// lambdas/shared/expense/decisionRecord.ts (shared by event-handler and api)
+interface DecisionRecord {
+  pk: string            // DOC#{documentId}
+  sk: 'decision'
+  documentId: string
+  tenantId: string
+  recordedAt: string    // ISO; set by every pipeline write
+  intent?: IntentSnapshot          // F1
+  decidedBy?: DecidedBy            // F2
+  overrides?: OverrideTrace        // F3
+  llm?: Partial<Record<LlmCall, LlmCallTrace>>   // F4
+  ledger?: LedgerTrace             // F5 (machine path ledger result)
+  humanActions?: HumanAction[]     // F5 (appended by API handlers)
+}
+```
+
+## 3. F1 (#16): raw Stage-2 output (REQ-OBS-1)
+
+`intent: { financialIntent, invoiceNumber?, referencedInvoiceNumbers, intentConfidence, intentRationale, source }`
+where `source` is `model` (classifyIntent ran) or `missing_extracted_text` (the gate's built-in fallback).
+Captured from `classified` in `runIntentGate`, i.e. before `noInvoiceNumber` clears the numbers.
+Written for every financial document whose intent gate ran, whatever the outcome. A run with nothing to store (for example vendor not found before F2 adds `decidedBy`) writes no record. A swallowed write is not retried; the next pipeline run for a re-processable record rewrites it.
+
+Acceptance: stored for new expenses; a `noInvoiceNumber` vendor's record still shows the model's
+invoice number; worst-case record size asserted; a failing decision write is logged and the
+booking, state and SQS outcome are unchanged.
+
+## 4. F2 (#17): decision trace `decidedBy` (REQ-OBS-2)
+
+`decidedBy: { stage, action, reasonCode, guard?, outcome? }`
+
+| `stage` | When |
+|---|---|
+| `vendor` | No QBO vendor resolved (`vendor_not_found`). |
+| `intent` | The intent gate returned anything but `book`, or returned `book` and the rules stage then booked or readied it. |
+| `rules` | The intent gate said `book` and `applyRules` returned `needs_input`, or the gate did not run (non-financial document; defensive path). |
+
+`action` (metrics `Action` dimension): `auto` (booking attempted automatically), `review` (a human must act),
+`skip` (no booking needed), `hold` (`ready`, `autoSubmit: false`).
+`outcome` is the raw `BookingOutcome.action` when the intent gate ran.
+
+`reasonCode` (fixed enum, metrics `ReasonCode` dimension):
+`bill`, `duplicate_charge`, `low_intent_confidence`, `reminder`, `statement`, `unknown_intent`,
+`receipt_for_booked_charge`, `receipt_without_recorded_bill`, `multiple_invoice_references`,
+`non_positive_amount`, `possible_duplicate_fallback_key`, `vendor_not_found`,
+`rules_math_error`, `rules_pick_expense_account`, `rules_unmatched_items`, `rules_new_vendor`,
+`auto_submit_off`, `rules_ready` (gate did not run, rules readied it), `other`.
+
+`guard` (fixed enum, metrics `Guard` dimension): `confidence_floor` (low_intent_confidence),
+`multi_invoice` (multiple_invoice_references), `non_positive_amount`, `dedup`
+(duplicate_charge, possible_duplicate_fallback_key).
+
+Exposed as `decidedBy` on `GET /expenses/{documentId}` (D7) and in `docs/openapi.yaml`
+(new `DecidedBy` schema, optional property on the detail response only; list responses unchanged).
+
+## 5. F3 (#18): overrides (REQ-OBS-3)
+
+`overrides: { noInvoiceNumberApplied, invoiceNumberChanged, documentProfileHash? }`
+- `noInvoiceNumberApplied`: the vendor rule has `noInvoiceNumber: true` and the gate ran.
+- `invoiceNumberChanged`: the override removed a model invoice number or referenced numbers.
+- `documentProfileHash`: first 16 hex chars of SHA-256 of the `documentProfile` string passed to
+  `classifyIntent`; absent when no profile.
+- `ruleVersion`: deferred to E4 (REQ-RULE-2). Rules have no versions today (`sk: 'v0'`); not stored.
+
+## 6. F4 (#19): processing context (REQ-OBS-4), outline
+
+`llm.intent` and `llm.line_items`: `{ modelId, promptHash, latencyMs, parseFailed, errorName? }`.
+`promptHash` = first 16 hex chars of SHA-256 of the effective system prompt. Measured by a thin
+`timedModelCall` wrapper around the existing `bedrockClient.send` calls; recording is wrapped and
+rethrows the original error unchanged. Prompt text is not edited.
+
+**Gap (needs Victor):** REQ-OBS-4 asks for "the catalog match score versus `matchThreshold`", but no
+code computes a match score; `matchThreshold` is defined in `ConfigDefaults` and never read. F4
+records `matchThreshold` only if a score exists; proposal: drop this clause from REQ-OBS-4 or
+redefine it (for example the vendor resolution path). PRD change first.
+
+## 7. F5 (#20) and F6 (#21), outline
+
+- F5: `ledger: { result, at }` for the machine booking (bookExpense outcome kind). API handlers
+  (correct-and-submit, set-account, skip, submit, retry, approve-vendor) append
+  `humanActions: [{ action, at, ledgerResult? }]` with `list_append`, wrapped per D2. The record
+  also stores `vendorKey` (rule slug or `Other`) so override rate per vendor is a query; the metric
+  is F6's `HumanOverride{Vendor}`. Override = a human action after a machine `auto`/`skip`
+  decision, or a human booking after a machine `review`.
+- F6: Powertools Metrics (`@aws-lambda-powertools/metrics`, same version as the logger), namespace
+  `ExpenseProcessor`, catalogue in `metrics-naming.md`. Emission wrapped like D2. Alarms (Prod
+  only) with thresholds set from Beta data; until then alarms are defined with provisional
+  thresholds flagged in the PR for Victor.
+
+## 8. F7 (#22) and F8 (#23), outline
+
+- F7: the harness the PRD calls `test/integration` lives outside every repo in
+  `DataManagement/expense-eval` (local only, real documents, not version controlled). F7 documents
+  its coverage and adds **synthetic** labeled fixtures (no real content) for the hard cases to the
+  public repo; real-document fixtures stay in the private harness.
+- F8: a jest eval on the real path: Parsely `vendorName` -> `ruleKey` -> rule item (in-memory table)
+  -> `classifyIntent` (real parser; Bedrock stubbed by fixture output, or real Beta Bedrock when
+  `EVAL_REAL_BEDROCK=1` with a private fixture dir) -> `decideBooking` -> handler outcome, QBO
+  `fetch` stubbed (any real QBO URL fails the test). Reports per-vendor outcomes.
+
+## 9. F9 (#24)
+
+Blocked on calendar time: needs a few weeks of Prod data after F1-F6 deploy. Not started.
