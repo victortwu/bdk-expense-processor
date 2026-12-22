@@ -5,20 +5,13 @@ belongs. It covers REQ-OBS-7 (issue #22). The stubbed end-to-end eval on the rea
 
 ## The existing private harness
 
-The PRD calls it `test/integration`. It is not in this repository. It is a standalone package, `expense-eval`, in
-`DataManagement/expense-eval` on the developer's machine. It is not under version control (no `.git` anywhere above
-it), has no README, and is not deployed. It imports the production intent modules (`classifyIntent`, `decideBooking`)
+The PRD calls it `test/integration`. It is not in this repository. It is a standalone private package kept
+outside every repository. It is not under version control, has no README, and is not deployed. It imports the production intent modules (`classifyIntent`, `decideBooking`)
 from a sibling checkout by relative path.
 
-**Fixtures.** 22 real vendor documents, each stored as a PDF plus a saved Textract text snapshot (44 files). They come
-from real vendor emails, with signed deep-link tokens stripped.
-
-| Vendor             | Bill | Reminder | Receipt | Statement | Non-financial (expected `unknown`) | Total |
-| ------------------ | ---: | -------: | ------: | --------: | ---------------------------------: | ----: |
-| West Coast Pita    |    5 |        0 |       4 |         1 |                                  0 |    10 |
-| Seattle City Light |    1 |        1 |       1 |         0 |                                  0 |     3 |
-| Liberty Mutual     |    0 |        5 |       0 |         0 |                                  4 |     9 |
-| **All**            |    6 |        6 |       5 |         1 |                                  4 |    22 |
+**Fixtures.** Real vendor documents (bills, reminders, receipts, statements and non-financial mail), each stored as a
+PDF plus a saved Textract text snapshot. They come from real vendor emails, with signed deep-link tokens stripped. They
+stay private and are not listed here.
 
 **Tier 1, OCR fidelity (offline, 9 checks).** Reads the saved snapshots and checks that the signals the classifier
 needs survived OCR (vendor name, invoice number, amount, "past due", paid or approved wording, statement wording,
@@ -123,4 +116,4 @@ fetch stub also throws on them, but the handler can swallow a thrown error, so t
 run prints one per-vendor JSON line (cases, booked, skipped, review, mismatches). Two negative tests prove the eval
 can fail: a rule seeded under a non-slug key, and a booking case whose stubbed model output is flipped to a receipt.
 
-This eval uses stubs only. Real-model runs stay in the private local harness (`DataManagement/expense-eval`, above).
+This eval uses stubs only. Real-model runs stay in the private local harness (above).
