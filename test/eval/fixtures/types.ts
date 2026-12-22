@@ -44,6 +44,12 @@ export interface EvalCase {
    * (use a string for fenced or malformed output).
    */
   modelOutput: Record<string, unknown> | string
+  /**
+   * What the line-item extraction call (catalog_reconcile rules only) returns. An object is
+   * JSON.stringify'd; a string is passed as-is (use a non-JSON string for unparseable output).
+   * Default when absent: grandTotal = storedAmount, no tax, no delivery, no non-food items.
+   */
+  extractionOutput?: Record<string, unknown> | string
   /** Charge keys already booked (for dedup and receipt-for-booked-bill cases). */
   bookedChargeKeys?: string[]
   expected: {
@@ -58,5 +64,17 @@ export interface EvalCase {
     /** decideBooking action, and reason where the outcome carries one. */
     action: BookingOutcome['action']
     reason?: string
+    /**
+     * Outcome AFTER the rules stage, when it differs from the intent decision (the intent gate said
+     * `book`, then applyRules refused or shaped the booking). Read by the end-to-end eval only;
+     * the deterministic mirror in evalSet.test.ts keeps comparing `action` above.
+     */
+    final?: {
+      /** e.g. 'book', 'needs_input:math_error'. */
+      action: string
+      reason?: string
+      /** Number of lines in the QBO purchase POST body (book only). */
+      lines?: number
+    }
   }
 }

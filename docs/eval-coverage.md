@@ -1,24 +1,17 @@
 # Intent and invoice-number eval coverage
 
 This page records what the existing intent evaluation covers, what it does not, and where each kind of fixture
-belongs. It covers REQ-OBS-7 (issue #22). The real-Bedrock run on the real handler path is the follow-up F8 (#23).
+belongs. It covers REQ-OBS-7 (issue #22). The stubbed end-to-end eval on the real handler path is F8 (#23).
 
 ## The existing private harness
 
-The PRD calls it `test/integration`. It is not in this repository. It is a standalone package, `expense-eval`, in
-`DataManagement/expense-eval` on the developer's machine. It is not under version control (no `.git` anywhere above
-it), has no README, and is not deployed. It imports the production intent modules (`classifyIntent`, `decideBooking`)
+The PRD calls it `test/integration`. It is not in this repository. It is a standalone private package kept
+outside every repository. It is not under version control, has no README, and is not deployed. It imports the production intent modules (`classifyIntent`, `decideBooking`)
 from a sibling checkout by relative path.
 
-**Fixtures.** 22 real vendor documents, each stored as a PDF plus a saved Textract text snapshot (44 files). They come
-from real vendor emails, with signed deep-link tokens stripped.
-
-| Vendor | Bill | Reminder | Receipt | Statement | Non-financial (expected `unknown`) | Total |
-|--------|-----:|---------:|--------:|----------:|-----------------------------------:|------:|
-| West Coast Pita | 5 | 0 | 4 | 1 | 0 | 10 |
-| Seattle City Light | 1 | 1 | 1 | 0 | 0 | 3 |
-| Liberty Mutual | 0 | 5 | 0 | 0 | 4 | 9 |
-| **All** | 6 | 6 | 5 | 1 | 4 | 22 |
+**Fixtures.** Real vendor documents (bills, reminders, receipts, statements and non-financial mail), each stored as a
+PDF plus a saved Textract text snapshot. They come from real vendor emails, with signed deep-link tokens stripped. They
+stay private and are not listed here.
 
 **Tier 1, OCR fidelity (offline, 9 checks).** Reads the saved snapshots and checks that the signals the classifier
 needs survived OCR (vendor name, invoice number, amount, "past due", paid or approved wording, statement wording,
@@ -44,19 +37,19 @@ a run is not repeatable.
 
 ## Gaps against the hard cases
 
-| Hard case | Covered by the private harness? | Notes |
-|-----------|---------------------------------|-------|
-| Repeating footer code mistaken for an invoice number (CenturyLink, rule has `noInvoiceNumber`) | No | No CenturyLink documents. The harness never loads a vendor rule, so the `noInvoiceNumber` override is never exercised. |
-| Autopay reminders (Liberty Mutual) | Yes, as reminders | Five reminders. They are only checked for "does not book", and always at an empty dedup lookup. |
-| Autopay scheduled and processed (Seattle City Light) | Yes | One reminder, one receipt. |
-| Multi-line receipts (Restaurant Depot), positive Total | No | No Restaurant Depot documents. |
-| Credit or return with a negative printed Total | No | `hasNegativeTotal` is only covered by unit tests. |
-| Email body plus attachment duplicate (same document twice in one text) | No | Fixtures are one document each. |
-| Expected invoice number per document | No | `expected.invoiceNumber` is stored in the manifest but never asserted. |
-| Own invoice number repeated in `referencedInvoiceNumbers` | No | |
-| Dedup (`skip_duplicate`, `receipt_for_booked_charge`) | No | The lookup is always empty. |
-| Vendor name to rule resolution | No | The harness passes `documentProfile` directly. It never goes through `ruleKey`. An eval that injects configuration is not evidence for the real path (F8 closes this). |
-| Run without AWS or a network | Tier 1 only | |
+| Hard case                                                                                      | Covered by the private harness?                       | Notes                                                                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Repeating footer code mistaken for an invoice number (CenturyLink, rule has `noInvoiceNumber`) | No                                                    | No CenturyLink documents. The harness never loads a vendor rule, so the `noInvoiceNumber` override is never exercised.                                                                                            |
+| Autopay reminders (Liberty Mutual)                                                             | Yes, as reminders                                     | Five reminders. They are only checked for "does not book", and always at an empty dedup lookup.                                                                                                                   |
+| Autopay scheduled and processed (Seattle City Light)                                           | Yes                                                   | One reminder, one receipt.                                                                                                                                                                                        |
+| Multi-line receipts (Restaurant Depot), positive Total                                         | No                                                    | No Restaurant Depot documents.                                                                                                                                                                                    |
+| Credit or return with a negative printed Total                                                 | No                                                    | `hasNegativeTotal` is only covered by unit tests.                                                                                                                                                                 |
+| Email body plus attachment duplicate (same document twice in one text)                         | No                                                    | Fixtures are one document each.                                                                                                                                                                                   |
+| Expected invoice number per document                                                           | No                                                    | `expected.invoiceNumber` is stored in the manifest but never asserted.                                                                                                                                            |
+| Own invoice number repeated in `referencedInvoiceNumbers`                                      | No                                                    |                                                                                                                                                                                                                   |
+| Dedup (`skip_duplicate`, `receipt_for_booked_charge`)                                          | No in the private harness; yes in the public e2e eval | The private harness lookup is always empty. The e2e eval seeds charge markers and checks the skip points at the seeded purchase id.                                                                               |
+| Vendor name to rule resolution                                                                 | No in the private harness; yes in the public e2e eval | The harness passes `documentProfile` directly. It never goes through `ruleKey`. An eval that injects configuration is not evidence for the real path. The public e2e eval closes this for the synthetic set (F8). |
+| Run without AWS or a network                                                                   | Tier 1 only                                           |                                                                                                                                                                                                                   |
 
 ## Where fixtures live
 
@@ -106,3 +99,21 @@ them; F8 exercises the real handler.
   printed that way books as if positive. No test pins that gap.
 - Unknown intent with low confidence goes to review (`low_intent_confidence`, `neutral-unknown-low-confidence`), and a
   markdown-fenced model answer parses (`neutral-fenced-model-output`).
+
+## End-to-end eval on the real path (F8, `test/eval/e2e.eval.test.ts`)
+
+Every case in the set runs through the real event handler: the rule item is seeded at the key the fixture declares
+(`rule.ruleId`), and the handler must find it with its own `getVendorRule(vendorName)` slug lookup. The real
+`classifyIntent`, `parseIntentResponse`, `decideBooking` and, for `catalog_reconcile` rules, `applyRules` run. Bedrock
+is stubbed at the client: the intent call returns the fixture's `modelOutput`, and the line-item extraction call
+returns the fixture's optional `extractionOutput` (default: a grand total equal to the stored amount). QBO `fetch` is
+stubbed. The observed outcome comes from the QBO purchase POST count, the POST body line count, and the DOC# state.
+A booked case must make exactly one `POST /purchases` and one `POST /purchases/{id}/attachments` (against a stubbed
+synthetic `original.pdf`); every other outcome makes neither. Skip-duplicate cases must point at the seeded purchase id.
+
+Fetch calls to any host other than the two stub hosts are recorded, and every case asserts that none occurred. The
+fetch stub also throws on them, but the handler can swallow a thrown error, so the recorded list is the evidence. The
+run prints one per-vendor JSON line (cases, booked, skipped, review, mismatches). Two negative tests prove the eval
+can fail: a rule seeded under a non-slug key, and a booking case whose stubbed model output is flipped to a receipt.
+
+This eval uses stubs only. Real-model runs stay in the private local harness (above).

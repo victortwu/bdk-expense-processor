@@ -45,6 +45,11 @@ const REQUIRED_CASE_IDS: Record<string, HardCase[]> = {
   'neutral-same-number-spellings': [],
   'neutral-unknown-low-confidence': [],
   'neutral-fenced-model-output': [],
+  // Intent says book; the rules stage then refuses (zero or unparseable extracted total).
+  'neutral-extraction-zero-total': [],
+  'neutral-extraction-unparseable': [],
+  // Non-food items plus tax: books with more than one QBO line.
+  'neutral-nonfood-items-with-tax': [],
 }
 
 const ALL_HARD_CASES: HardCase[] = [
