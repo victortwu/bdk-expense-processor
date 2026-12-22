@@ -1,4 +1,5 @@
 import type { LlmTraceSink } from '../expense/decisionRecord'
+import { errorNameOf } from '../utils/errorName'
 import { promptHash } from '../utils/promptHash'
 
 export interface TimedModelCallOptions<T> {
@@ -10,17 +11,6 @@ export interface TimedModelCallOptions<T> {
   /** Observability sink. Not awaited; any failure of it is swallowed. */
   record: LlmTraceSink
   isParseFailed?: (result: T) => boolean
-}
-
-/** At most 64 chars of the error's name; a hostile or missing name must not change the call's error. */
-const errorNameOf = (err: unknown): string => {
-  try {
-    if (err instanceof Error && typeof err.name === 'string')
-      return err.name.slice(0, 64) || 'UnknownError'
-  } catch {
-    // fall through
-  }
-  return 'UnknownError'
 }
 
 /** Runs `send` once and records {modelId, promptHash, latencyMs, parseFailed, errorName?}. */

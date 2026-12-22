@@ -1,4 +1,5 @@
 import { Metrics, MetricUnit as PowertoolsUnit } from '@aws-lambda-powertools/metrics'
+import { errorNameOf } from '../utils/errorName'
 import { logger } from '../utils/logger'
 
 export type MetricService = 'event-handler' | 'api'
@@ -33,7 +34,7 @@ const isValid = (p: MetricPoint): boolean =>
   !!p &&
   typeof p.name === 'string' &&
   p.name !== '' &&
-  p.unit in UNITS &&
+  Object.hasOwn(UNITS, p.unit) &&
   Number.isFinite(p.value) &&
   p.value >= 0 &&
   Object.values(p.dimensions ?? {}).every((v) => typeof v === 'string' && v !== '')
@@ -69,12 +70,12 @@ export const emitMetrics = (service: MetricService, points: readonly MetricPoint
         try {
           flush(service, group.slice(i, i + MAX_PER_FLUSH))
         } catch (err) {
-          failure ??= err instanceof Error ? err.name : 'UnknownError'
+          failure ??= errorNameOf(err)
         }
       }
     }
   } catch (err) {
-    failure ??= err instanceof Error ? err.name : 'UnknownError'
+    failure ??= errorNameOf(err)
   }
   if (!failure) return
   try {

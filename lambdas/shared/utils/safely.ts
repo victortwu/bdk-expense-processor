@@ -1,3 +1,4 @@
+import { errorNameOf } from './errorName'
 import { logger } from './logger'
 import { emitMetrics, serviceFromEnv } from '../metrics/emitMetrics'
 
@@ -56,7 +57,7 @@ const run = async <T>(
     if (result === TIMEOUT) warn(label, 'ObservabilityTimeout', countFailure)
     else return result
   } catch (err) {
-    warn(label, err instanceof Error ? err.name : 'UnknownError', countFailure)
+    warn(label, errorNameOf(err), countFailure)
   } finally {
     clearTimeout(timer)
   }
