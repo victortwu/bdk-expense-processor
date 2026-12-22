@@ -742,6 +742,43 @@ describe('F6 handler: a run that throws after the commit emits no decision metri
     },
   )
 
+  it('documented gap: a throw after a terminal state undercounts', async () => {
+    // KNOWN LIMITATION, recorded in spec D11 (.kiro/specs/expense-observability/spec.md): decision metrics
+    // are emitted only by a run that completes. A run that throws AFTER the state already reached a
+    // terminal status writes its decision record but emits no decision metrics, and the SQS redelivery
+    // hits the idempotency skip (terminal state) and emits none either. Pinned, not fixed: a fix would
+    // have to emit before the throw and could then double count on the ordinary redelivery path (25).
+    const table = setup()
+    modelSays(bill())
+    jest.spyOn(bookExpenseModule, 'bookExpense').mockImplementation(async () => {
+      // the booking path leaves the document terminal before reportOutcome runs
+      table.store.set(`${DOC_PK}|state`, {
+        ...table.store.get(`${DOC_PK}|state`)!,
+        status: 'skipped',
+      })
+      return { kind: 'duplicate', existingPurchaseId: 'X' } as never
+    })
+    // reportOutcome's duplicate branch then calls repo.transition: make that write reject
+    ddbMock
+      .on(UpdateCommand, {
+        ExpressionAttributeValues: { ':failureReason': 'Duplicate of QBO purchase X' },
+      })
+      .rejects(new Error('SYNTHETIC-TRANSITION-BOOM'))
+
+    await expect(invoke()).rejects.toThrow('SYNTHETIC-TRANSITION-BOOM')
+
+    expect(decisionItem(table)?.decidedBy).toMatchObject({ action: 'auto', reasonCode: 'bill' })
+    for (const name of DECISION_METRICS) expect(emf.metrics(name)).toHaveLength(0)
+
+    // SQS redelivery: terminal state, idempotency skip
+    await invoke()
+
+    expect(table.get(DOC_PK, 'state')?.status).toBe('skipped')
+    expect(total('BookingDecision', ROLLUP)).toBe(0)
+    for (const name of DECISION_METRICS) expect(emf.metrics(name)).toHaveLength(0)
+    expect(purchasePosts()).toBe(0)
+  })
+
   it('26. a throttled-then-thrown run still emits ModelLatency/ModelThrottled and no decision metric (unchanged)', async () => {
     setup()
     bedrockMock

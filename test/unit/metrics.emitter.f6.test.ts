@@ -275,6 +275,46 @@ describe('F6 emitter: empty and invalid input', () => {
     },
   )
 
+  it.each([
+    [
+      'an object whose toString throws',
+      () =>
+        ({
+          toString() {
+            throw new Error('hostile toString')
+          },
+        }) as unknown,
+    ],
+    ['a Symbol()', () => Symbol('unit') as unknown],
+  ])(
+    '14c. unit that is %s: the point is dropped, valid siblings in both dimension sets are still emitted, nothing throws',
+    (_label, mk) => {
+      const dimsA = { Action: 'auto' }
+      const dimsB = { Action: 'skip' }
+      expect(() =>
+        emitMetrics('api', [
+          count('A1', dimsA),
+          { name: 'BadA', unit: mk() as unknown as never, value: 1, dimensions: dimsA },
+          count('A2', dimsA),
+          count('B1', dimsB),
+          { name: 'BadB', unit: mk() as unknown as never, value: 1, dimensions: dimsB },
+          count('B2', dimsB),
+          { name: 'BadNoDims', unit: mk() as unknown as never, value: 1 },
+          count('Plain'),
+        ]),
+      ).not.toThrow()
+
+      expect(
+        emf
+          .metrics()
+          .map((m) => m.name)
+          .sort(),
+      ).toEqual(['A1', 'A2', 'B1', 'B2', 'Plain'])
+      expect(emf.metrics('A1')[0].dims.Action).toBe('auto')
+      expect(emf.metrics('B2')[0].dims.Action).toBe('skip')
+    },
+  )
+
   it('15. garbage in place of the list (null, undefined, points that are not objects) never throws', () => {
     expect(() => emitMetrics('api', null as never)).not.toThrow()
     expect(() => emitMetrics('api', undefined as never)).not.toThrow()
