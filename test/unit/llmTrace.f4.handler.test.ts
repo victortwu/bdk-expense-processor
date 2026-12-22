@@ -592,7 +592,9 @@ describe('F4 AC7: size bound', () => {
       intent: bill({
         intentRationale: 'R'.repeat(5000),
         invoiceNumber: 'I'.repeat(200),
-        referencedInvoiceNumbers: Array.from({ length: 200 }, (_, i) => `${i}-`.padEnd(200, 'x')),
+        // Only repeats of the own number: distinct references would short-circuit in decideBooking
+        // (multiple_invoice_references) before extractLineItems runs, so line_items would never be recorded.
+        referencedInvoiceNumbers: Array.from({ length: 200 }, () => 'I'.repeat(200)),
       }),
     })
     await invoke()
