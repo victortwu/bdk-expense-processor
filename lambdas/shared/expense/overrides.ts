@@ -14,14 +14,21 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 /**
  * Override = a known human action after a machine `auto` decision, a human booking (any result)
  * after a machine `skip` (a human skip agrees with it), or a human booking that submitted after a
- * machine `review` or `hold`.
+ * machine `review` or `hold`. Only actions strictly later than the decision on the record
+ * (`recordedAt`) count. Without a parseable `recordedAt` every action counts; with one, an action
+ * without a parseable `at` does not.
  */
 export const isHumanOverride = (record: unknown): boolean => {
   if (!isObject(record) || !isObject(record.decidedBy) || !Array.isArray(record.humanActions)) {
     return false
   }
   const machine = record.decidedBy.action
-  const humans = record.humanActions.filter(isObject)
+  const decidedAt = typeof record.recordedAt === 'string' ? Date.parse(record.recordedAt) : NaN
+  const humans = record.humanActions
+    .filter(isObject)
+    .filter(
+      (h) => Number.isNaN(decidedAt) || (typeof h.at === 'string' && Date.parse(h.at) > decidedAt),
+    )
   if (machine === 'auto') return humans.some((h) => KNOWN.has(h.action))
   if (machine === 'skip') return humans.some((h) => BOOKING.has(h.action))
   if (machine === 'review' || machine === 'hold') {
