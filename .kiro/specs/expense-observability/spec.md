@@ -2,7 +2,7 @@
 
 **Source PRD:** `../platform-improvements/prd.md` section 5.1, REQ-OBS-1 to REQ-OBS-9.
 **Metrics naming:** `../platform-improvements/metrics-naming.md` (branch `docs/metrics-naming`).
-**Status:** Draft. Decisions D1-D7 are fixed for F1-F5. F6 is section 7a; F7-F8 are specified in section 8.
+**Status:** Draft. Decisions D1-D7 are fixed for F1-F5. F6 (section 7a) is implemented on branch `feat/f6-metrics` (not deployed; Beta metrics unverified); alarm thresholds are provisional; F7-F8 are specified in section 8.
 
 ## 0. Safety contract (applies to every F issue)
 
@@ -156,6 +156,8 @@ redefine it (for example the vendor resolution path). PRD change first.
 - F6: see section 7a.
 
 ## 7a. F6 (#21): metrics and alarms (REQ-OBS-6)
+
+**Status:** implemented and green on `feat/f6-metrics`; not pushed or deployed. Documented in `docs/index.md` (Metrics and alarms).
 
 Names, dimensions and the catalogue are in `metrics-naming.md` (branch `docs/metrics-naming`). F6
 adds the decisions below, verified against the installed `@aws-lambda-powertools/metrics` **2.35.0**
