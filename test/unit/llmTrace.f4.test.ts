@@ -182,9 +182,7 @@ describe('F4 timedModelCall: measures one call, records once, never alters the c
       (e) => ({ e }),
     )
     expect((caught as { e: unknown }).e).toBe(value)
-    expect(record.mock.calls[0][0].errorName).toBe(
-      typeof value === 'object' && value !== null && 'name' in value ? 'UnknownError' : 'UnknownError',
-    )
+    expect(record.mock.calls[0][0].errorName).toBe('UnknownError')
   })
 
   it('a synchronous throw inside send is rethrown unchanged and recorded', async () => {
