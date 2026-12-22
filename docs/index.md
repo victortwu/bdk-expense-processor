@@ -54,7 +54,7 @@ Read them in CloudWatch under `ExpenseProcessor`: auto-book rate is `BookingDeci
 | Alarm | Condition |
 |-------|-----------|
 | `LedgerFailureRate` | `IF(attempted >= 5, 100 * FILL(failed, 0) / attempted, 0) >= 20` in 3 of 3 five-minute periods. Needs about 15 attempts in 15 minutes to open |
-| `LedgerFailureCount` | `LedgerWriteFailed` Sum >= 3 in 60 minutes (covers low volume, where the rate alarm cannot open) |
+| `LedgerFailureCount` | `LedgerWriteFailed` Sum >= 3 in 60 minutes (covers low volume, where the rate alarm cannot open). Periods are aligned to the clock hour, so failures split across a boundary may not fire it (provisional) |
 | `ParseFailure-intent`, `ParseFailure-line_items` | Sum >= 3 in 15 minutes |
 | `ModelThrottled` | Sum >= 5 in 5 minutes |
 | `ObservabilityWriteFailed-event-handler`, `-api` | Sum >= 1 in each of 3 consecutive 15-minute periods |
