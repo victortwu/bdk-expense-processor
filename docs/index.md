@@ -44,20 +44,21 @@ Both Lambdas emit CloudWatch metrics in the `ExpenseProcessor` namespace (Embedd
 | `GuardFired`, `DuplicateSkipped`, `NoInvoiceNumberOverride` | the decision shows that guard, a duplicate charge, or a changed invoice number |
 | `LedgerWriteAttempted`, `LedgerWriteFailed` | the booking called QBO (`submitted`, `failed`, `conflict`) and, of those, `failed` |
 | `ModelLatency`, `ParseFailure`, `ModelThrottled` | each Bedrock call (also for runs that never commit), an unparseable answer, a `ThrottlingException` |
-| `HumanOverride` | the human action that makes a decision count as overridden (once per document) |
+| `HumanOverride` | the human action that flips a decision from not overridden to overridden (once per flip; a reprocess can reset it, so a later action counts again) |
 | `ObservabilityWriteFailed` | an observability write failed or timed out (`safely`; failed reads are not counted) |
 
-Read them in CloudWatch under `ExpenseProcessor`: auto-book rate is `BookingDecision{Action=auto}` over `BookingDecision`, ledger failure rate is `LedgerWriteFailed / LedgerWriteAttempted`. `CatalogMatchBelowThreshold` is not emitted yet because no code computes a match score. Emission is best effort: a failure is logged at WARN and never changes a booking, a response or a stored item.
+Read them in CloudWatch under `ExpenseProcessor`: auto-book rate is `BookingDecision{Action=auto}` over `BookingDecision`, ledger failure rate is `LedgerWriteFailed / LedgerWriteAttempted`. `CatalogMatchBelowThreshold` is not emitted yet because no code computes a match score. Decision metrics (`BookingDecision`, guards, ledger, duplicate, invoice number) are emitted by the run that completes. A run that throws emits none, and its SQS redelivery counts. Emission is best effort: a failure is logged at WARN and never changes a booking, a response or a stored item.
 
 **Alarms** live in `{Stage}-BDK-ExpenseProcessorObservabilityStack`, created for Prod only (`alarms: true` in `config.ts`). **All thresholds are provisional** (first guesses, to be tuned from real data) and the alarms have no action yet, because no notification target exists: they only change state in the CloudWatch console.
 
 | Alarm | Condition |
 |-------|-----------|
-| `LedgerFailureRate` | `IF(attempted >= 5, 100 * failed / attempted, 0) >= 20` in 3 of 3 five-minute periods |
+| `LedgerFailureRate` | `IF(attempted >= 5, 100 * FILL(failed, 0) / attempted, 0) >= 20` in 3 of 3 five-minute periods. Needs about 15 attempts in 15 minutes to open |
+| `LedgerFailureCount` | `LedgerWriteFailed` Sum >= 3 in 60 minutes (covers low volume, where the rate alarm cannot open) |
 | `ParseFailure-intent`, `ParseFailure-line_items` | Sum >= 3 in 15 minutes |
 | `ModelThrottled` | Sum >= 5 in 5 minutes |
 | `ObservabilityWriteFailed-event-handler`, `-api` | Sum >= 1 in each of 3 consecutive 15-minute periods |
-| `NeedsReviewJump` | `BookingDecision{Action=review}` above the upper band (2 standard deviations) of an anomaly detector |
+| `NeedsReviewJump` | `BookingDecision{Action=review}` above the upper band (band 3) of an anomaly detector. It stays `INSUFFICIENT_DATA` for about two weeks while the detector trains |
 
 Missing data is treated as not breaching. There is no per-reason-code alarm (use a dashboard search instead).
 
