@@ -1,0 +1,46 @@
+/**
+ * Appends one human action to the decision item (`DOC#{id}/decision`), never to the state item.
+ * Isolated by `safely` (D2): it never throws and never alters the caller's response. At most
+ * MAX_HUMAN_ACTIONS entries are kept; a write past the cap is dropped silently.
+ */
+import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import { decisionKey } from '../keys'
+import { safely } from '../utils/safely'
+import type { HumanActionName, HumanLedgerResult } from './overrides'
+
+const MAX_HUMAN_ACTIONS = 50
+
+export const recordHumanAction = (
+  ddb: DynamoDBDocumentClient,
+  tableName: string,
+  documentId: string,
+  action: HumanActionName,
+  ledgerResult?: HumanLedgerResult,
+): Promise<void> =>
+  safely('Observability write failed', async () => {
+    try {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: decisionKey(documentId),
+          UpdateExpression:
+            'SET #humanActions = list_append(if_not_exists(#humanActions, :empty), :entry), #documentId = if_not_exists(#documentId, :documentId)',
+          ConditionExpression: 'attribute_not_exists(#humanActions) OR size(#humanActions) < :cap',
+          ExpressionAttributeNames: {
+            '#humanActions': 'humanActions',
+            '#documentId': 'documentId',
+          },
+          ExpressionAttributeValues: {
+            ':empty': [],
+            ':entry': [
+              { action, at: new Date().toISOString(), ...(ledgerResult ? { ledgerResult } : {}) },
+            ],
+            ':cap': MAX_HUMAN_ACTIONS,
+            ':documentId': documentId,
+          },
+        }),
+      )
+    } catch (err) {
+      if ((err as Error).name !== 'ConditionalCheckFailedException') throw err
+    }
+  })

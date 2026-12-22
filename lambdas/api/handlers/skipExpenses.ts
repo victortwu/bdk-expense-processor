@@ -1,4 +1,5 @@
 import { expenseRepo } from '../../shared/expense/expenseRepo'
+import { recordHumanAction } from '../../shared/expense/recordHumanAction'
 import { ExpenseStatus } from '../../shared/expense/status'
 import { ApiError, ApiHandler, parseJsonBody, respond } from '../../shared/http/respond'
 import { TABLE_NAME } from '../constants'
@@ -29,6 +30,7 @@ export const skipExpenses: ApiHandler = async (event, ddb) => {
       })
       if (skipped) {
         results.push({ documentId, success: true })
+        await recordHumanAction(ddb, TABLE_NAME, documentId, 'skip')
       } else {
         const existing = await repo.get(documentId)
         results.push({

@@ -1,5 +1,6 @@
 import { getAuthToken } from '../../shared/auth/getAuthToken'
 import { expenseRepo } from '../../shared/expense/expenseRepo'
+import { recordHumanAction } from '../../shared/expense/recordHumanAction'
 import { ExpenseStatus } from '../../shared/expense/status'
 import { ApiHandler, parseJsonBody, respond } from '../../shared/http/respond'
 import { invalidateCache, QBO_VENDORS_CACHE } from '../../shared/qbo/listCache'
@@ -78,6 +79,8 @@ export const approveVendor: ApiHandler = async (event, ddbClient) => {
         message: 'Expense changed (or is held by a human) while approving the vendor — reload and retry',
       })
     }
+
+    await recordHumanAction(ddbClient, TABLE_NAME, documentId, 'approve_vendor')
 
     // Invalidate vendor cache so the next lookup sees the new vendor
     await invalidateCache(ddbClient, TABLE_NAME, QBO_VENDORS_CACHE)

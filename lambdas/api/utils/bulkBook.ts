@@ -3,6 +3,7 @@ import { bookExpense } from '../../shared/booking/bookExpense'
 import { bookedFromExpense } from '../../shared/booking/bookedFromExpense'
 import { getBookingDeps } from '../../shared/booking/bookingDeps'
 import { expenseRepo } from '../../shared/expense/expenseRepo'
+import { recordHumanAction } from '../../shared/expense/recordHumanAction'
 import { ExpenseStatus } from '../../shared/expense/status'
 import { ApiError, ApiEvent, parseJsonBody, respond } from '../../shared/http/respond'
 import { TABLE_NAME } from '../constants'
@@ -52,6 +53,9 @@ export const bulkBook = async (
         )
         if (outcome.kind === 'submitted') results.push({ documentId, success: true })
         else fail(bookFailureMessage(outcome))
+        if (outcome.kind !== 'refused') {
+          await recordHumanAction(ddb, TABLE_NAME, documentId, verb, outcome.kind)
+        }
       }
     } catch (err) {
       console.error(`Error processing expense ${documentId}:`, err)
