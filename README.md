@@ -8,6 +8,7 @@ book, skip and retry expenses and manage the vendor rules.
 
 - `{Stage}-BDK-ExpenseProcessorEventStack` (`lib/stacks/expense-event-stack.ts`): DynamoDB table, KMS key, SQS queue + DLQ, EventBridge rule, event handler Lambda. Publishes its table name and key ARN to SSM.
 - `{Stage}-BDK-ExpenseProcessorApiStack` (`lib/stacks/expense-api-stack.ts`): HTTP API + JWT authorizer + API Lambda. Reads the Event stack's SSM parameters.
+- `Prod-BDK-ExpenseProcessorObservabilityStack` (`lib/stacks/expense-observability-stack.ts`): Prod-only CloudWatch alarms (provisional thresholds, no actions). See `docs/index.md`.
 
 Deploy order: **Event stack, then Api stack** (the Api stack fails to deploy without the Event stack's SSM parameters).
 

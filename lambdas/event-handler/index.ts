@@ -6,6 +6,8 @@ import { TABLE_NAME } from './constants'
 import { resolveVendor } from './vendors/resolveVendor'
 import { classifyVendor } from './vendors/classifyVendor'
 import { applyRules, getConfig, getVendorRule } from './rules/engine'
+import { emitMetrics } from '../shared/metrics/emitMetrics'
+import { decisionPoints, llmPoints } from '../shared/metrics/points'
 import { emitNotification } from './utils/emitNotification'
 import { DocumentProcessedDetail, RuleResult } from './types'
 import { classifyIntent } from './intent/classifyIntent'
@@ -48,10 +50,12 @@ export const handler: SQSHandler = async (event) => {
   for (const record of event.Records) {
     // Observability only (Epic F): never read by the booking path.
     const trace: DecisionTrace = { committed: false }
+    let threw = false
     const recordLlm =
       (call: LlmCall): LlmTraceSink =>
       (t) => {
         trace.llm = { ...trace.llm, [call]: t }
+        emitMetrics('event-handler', llmPoints(call, t))
       }
     try {
       const eventBridgeEvent = JSON.parse(record.body)
@@ -318,6 +322,7 @@ export const handler: SQSHandler = async (event) => {
 
       logger.info('Record processed', { status: ruleResult.status })
     } catch (err) {
+      threw = true
       const error = err as Error
       logger.error('Expense record processing failed', {
         errorName: error.name,
@@ -326,10 +331,24 @@ export const handler: SQSHandler = async (event) => {
       throw err // Let SQS retry
     } finally {
       // After the booking path, only when this run wrote the state, and never able to fail it.
-      await safely('Observability write failed', async () => {
-        const decision = toDecisionRecord(trace)
-        if (decision) await recordDecision(ddbClient, TABLE_NAME, decision)
+      let decision: ReturnType<typeof toDecisionRecord>
+      await safely('Observability write failed', () => {
+        decision = toDecisionRecord(trace)
       })
+      const decisionRecord = decision
+      if (decisionRecord) {
+        // Metrics first, so a failed write keeps them. A thrown run emits none: its redelivery counts.
+        if (!threw) {
+          try {
+            emitMetrics('event-handler', decisionPoints(decisionRecord))
+          } catch {
+            // metrics never affect the record write
+          }
+        }
+        await safely('Observability write failed', () =>
+          recordDecision(ddbClient, TABLE_NAME, decisionRecord),
+        )
+      }
       logger.removeKeys(['documentId', 'tenantId'])
     }
   }

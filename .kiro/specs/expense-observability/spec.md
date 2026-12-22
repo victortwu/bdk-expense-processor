@@ -2,7 +2,7 @@
 
 **Source PRD:** `../platform-improvements/prd.md` section 5.1, REQ-OBS-1 to REQ-OBS-9.
 **Metrics naming:** `../platform-improvements/metrics-naming.md` (branch `docs/metrics-naming`).
-**Status:** Draft. Decisions D1-D7 are fixed for F1-F5. F6-F8 are specified just in time (sections 6-8).
+**Status:** Draft. Decisions D1-D7 are fixed for F1-F5. F6 (section 7a) is implemented on branch `feat/f6-metrics` (not deployed; Beta metrics unverified); alarm thresholds are provisional; F7-F8 are specified in section 8.
 
 ## 0. Safety contract (applies to every F issue)
 
@@ -153,10 +153,46 @@ redefine it (for example the vendor resolution path). PRD change first.
   counts. Per-vendor override rate: Scan items with `sk = 'decision'` and pass them to
   `overrideRateByVendor` (`{ decided, overridden, rate }` per `vendorKey`). F6 emits the
   `HumanOverride{Vendor}` metric.
-- F6: Powertools Metrics (`@aws-lambda-powertools/metrics`, same version as the logger), namespace
-  `ExpenseProcessor`, catalogue in `metrics-naming.md`. Emission wrapped like D2. Alarms (Prod
-  only) with thresholds set from Beta data; until then alarms are defined with provisional
-  thresholds flagged in the PR for Victor.
+- F6: see section 7a.
+
+## 7a. F6 (#21): metrics and alarms (REQ-OBS-6)
+
+**Status:** implemented and green on `feat/f6-metrics`; not pushed or deployed. Documented in `docs/index.md` (Metrics and alarms).
+
+Names, dimensions and the catalogue are in `metrics-naming.md` (branch `docs/metrics-naming`). F6
+adds the decisions below, verified against the installed `@aws-lambda-powertools/metrics` **2.35.0**
+(pinned exactly, same minor as the installed logger and commons; the naming note says 2.33.0).
+
+| Id | Decision | Why |
+|---|---|---|
+| D8 | One module `lambdas/shared/metrics/` (pure point builders + one emitter). Metrics are emitted from the places the data already exists: the event-handler `finally` (decision metrics, from the same `DecisionRecord` that `toDecisionRecord` builds, so they are emitted even when the DynamoDB write fails), the LLM trace sink (`ModelLatency`, `ParseFailure`, `ModelThrottled`, also for runs that never commit), and `recordHumanAction` (`HumanOverride`). | No new data path; one definition of every value. |
+| D9 | The emitter groups points by dimension set and flushes each group with its own `Metrics` instance: `clearDefaultDimensions()`, then `setDefaultDimensions({ Service, Environment })`, then `addDimensions(extra)`, `addMetric`, `publishStoredMetrics()`. `singleMetric()` is NOT used: verified on 2.35.0 that it re-adds the lowercase `service` dimension (the instance default is not cleared for it). Verified too: one flush yields exactly one dimension set (defaults + added), `addDimensions` are cleared after a flush, empty dimension values are dropped with a console warning, publishing nothing only warns. | Rollup and detail sets must be separate EMF records. |
+| D10 | `Service` is `event-handler` or `api`. `Environment` is the lower-cased stage prefix of `AWS_LAMBDA_FUNCTION_NAME` (`Beta-BDK-ExpenseProcessor-Api` gives `beta`), else `unknown`. No CDK or environment-variable change. | The event and API stacks stay untouched. |
+| D11 | `BookingDecision` is emitted in four sets: rollup (`Service`, `Environment`), `Action`, `Action`+`ReasonCode`, `Vendor`+`Action`. The extra `Action`-only set (not in the naming note) is what makes the auto-book rate and an anomaly alarm on `Action=review` possible, because CloudWatch alarms cannot use `SEARCH`. `Action` values are the `decidedBy.action` values: `auto`, `review`, `skip`, `hold` (the naming note lists only the first three). `Vendor` is `vendorKey` (a rule slug or `Other`). | Alarmable rates. Decision metrics are emitted by the run that completes: a run that throws emits none (its redelivery counts), and a failed record write keeps them. Known limitation: a run that throws after the state reached a terminal status writes its decision record but emits no decision metrics, and its redelivery hits the idempotency skip, so that decision is undercounted (rare). |
+| D12 | The ledger failure rate denominator `LedgerWriteAttempted` counts `ledger.result` in `submitted`, `failed`, `conflict` (QBO was called); `LedgerWriteFailed` counts `failed`. `DuplicateSkipped` counts `decidedBy.reasonCode = duplicate_charge`. `GuardFired{Guard}` counts `decidedBy.guard`. `NoInvoiceNumberOverride` counts `overrides.invoiceNumberChanged`. `CatalogMatchBelowThreshold` is NOT emitted: no code computes a match score (section 6 gap). | Defined from stored facts only. |
+| D13 | `HumanOverride{Vendor}` is emitted once per false-to-true flip of `isHumanOverride` (a reprocess can reset it, so a later action counts again), by the human write that causes it (`UpdateItem` with `ReturnValues: ALL_NEW`; compare the record with and without its last action). A missing return value emits nothing. | No extra read; no double counting. |
+| D14 | `ObservabilityWriteFailed` is emitted by `safely` when an observability write fails or times out (`safelyRead` failures are not counted). A decision-record build failure is also counted as `ObservabilityWriteFailed`. | PRD section 4: failed extra writes are logged and counted. |
+
+Emission is isolated like every other extra write: the emitter never throws, never awaits anything
+that can hang (EMF is one stdout line), and a failure is logged once at WARN with `errorName` only
+(and does not itself emit a metric). No document text, invoice number, amount, vendor display name,
+tenant or document id is ever a metric name, dimension or value.
+
+Alarms (Prod only) live in a new stack `ExpenseObservabilityStack`
+(`lib/stacks/expense-observability-stack.ts`, instantiated by `createStacks` only for stages with
+`alarms: true`), so the event and API stacks do not change. Thresholds below are PROVISIONAL (set
+from Beta data later, flagged for Victor); each has a minimum-volume guard; no alarm action (no
+notification target exists yet, to be chosen by Victor):
+
+- ledger failure rate: `IF(LedgerWriteAttempted >= 5, 100 * FILL(LedgerWriteFailed, 0) / LedgerWriteAttempted, 0) >= 20`, 3 of 3 periods of 5 min (needs about 15 attempts in 15 min to open)
+- ledger failure count: `LedgerWriteFailed` Sum >= 3 in 60 min, 1 of 1 (low volume)
+- `ParseFailure` per `LlmCall` (intent, line_items): Sum >= 3 in 15 min
+- `ModelThrottled`: Sum >= 5 in 5 min
+- `ObservabilityWriteFailed`: Sum >= 1 in each of 3 consecutive 15 min periods
+- needs_review jump: anomaly detection on `BookingDecision{Action=review}` (band 3, low volume; INSUFFICIENT_DATA for about two weeks while the detector trains; the alarm DependsOn the detector), flagged as provisional; 8 alarms in all
+
+Not covered (gap): a per-reason-code jump alarm (19 alarms, or a SEARCH dashboard widget instead),
+and "Metrics in CloudWatch in Beta" which needs a Beta deploy (not done here).
 
 ## 8. F7 (#22) and F8 (#23), outline
 

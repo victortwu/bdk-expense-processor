@@ -8,9 +8,16 @@ import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import { decisionKey } from '../keys'
 import { safely } from '../utils/safely'
 import type { LedgerResult } from './decisionRecord'
-import type { HumanActionName } from './overrides'
+import { isHumanOverride, type HumanActionName } from './overrides'
+import { emitMetrics } from '../metrics/emitMetrics'
+import { humanOverridePoint } from '../metrics/points'
 
 const MAX_HUMAN_ACTIONS = 50
+
+const withoutLastAction = (item: Record<string, unknown>): Record<string, unknown> => ({
+  ...item,
+  humanActions: (item.humanActions as unknown[]).slice(0, -1),
+})
 
 export const recordHumanAction = async (
   ddb: DynamoDBDocumentClient,
@@ -23,7 +30,7 @@ export const recordHumanAction = async (
   const entry = { action, at: new Date().toISOString(), ...(ledgerResult ? { ledgerResult } : {}) }
   await safely('Observability write failed', async () => {
     try {
-      await ddb.send(
+      const { Attributes: item } = await ddb.send(
         new UpdateCommand({
           TableName: tableName,
           Key: decisionKey(documentId),
@@ -40,8 +47,13 @@ export const recordHumanAction = async (
             ':cap': MAX_HUMAN_ACTIONS,
             ':documentId': documentId,
           },
+          ReturnValues: 'ALL_NEW',
         }),
       )
+      // D13: only the write that flips isHumanOverride to true counts, so a document counts once.
+      if (item && isHumanOverride(item) && !isHumanOverride(withoutLastAction(item))) {
+        emitMetrics('api', [humanOverridePoint(item.vendorKey)])
+      }
     } catch (err) {
       if ((err as Error).name !== 'ConditionalCheckFailedException') throw err
     }
