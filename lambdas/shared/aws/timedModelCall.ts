@@ -1,4 +1,4 @@
-import type { LlmCallTrace, LlmTraceSink } from '../expense/decisionRecord'
+import type { LlmTraceSink } from '../expense/decisionRecord'
 import { promptHash } from '../utils/promptHash'
 
 export interface TimedModelCallOptions<T> {
@@ -12,35 +12,40 @@ export interface TimedModelCallOptions<T> {
   isParseFailed?: (result: T) => boolean
 }
 
-/** Never throws and never waits: bookkeeping must not change a model call's outcome. */
-const emit = <T>(
-  { modelId, systemPrompt, record }: TimedModelCallOptions<T>,
-  latencyMs: number,
-  extra: () => Pick<LlmCallTrace, 'parseFailed'> & Partial<Pick<LlmCallTrace, 'errorName'>>,
-): void => {
-  try {
-    const sunk = record({ modelId, promptHash: promptHash(systemPrompt), latencyMs, ...extra() })
-    Promise.resolve(sunk).catch(() => undefined)
-  } catch {
-    // swallowed on purpose
-  }
-}
-
 /** Runs `send` once and records {modelId, promptHash, latencyMs, parseFailed, errorName?}. */
 export const timedModelCall = async <T>(opts: TimedModelCallOptions<T>): Promise<T> => {
   const start = performance.now()
+  // Never throws and never waits: bookkeeping must not change a model call's outcome.
+  const emit = (parseFailed: boolean, errorName?: string): void => {
+    try {
+      const sunk = opts.record({
+        modelId: opts.modelId,
+        promptHash: promptHash(opts.systemPrompt),
+        latencyMs: Math.round(performance.now() - start),
+        parseFailed,
+        ...(errorName ? { errorName } : {}),
+      })
+      Promise.resolve(sunk).catch(() => undefined)
+    } catch {
+      // swallowed on purpose
+    }
+  }
   let result: T
   try {
     result = await opts.send()
   } catch (err) {
-    const latencyMs = Math.round(performance.now() - start)
-    emit(opts, latencyMs, () => ({
-      parseFailed: false,
-      errorName: err instanceof Error ? err.name : 'UnknownError',
-    }))
+    emit(
+      false,
+      err instanceof Error && typeof err.name === 'string' ? err.name.slice(0, 64) : 'UnknownError',
+    )
     throw err
   }
-  const latencyMs = Math.round(performance.now() - start)
-  emit(opts, latencyMs, () => ({ parseFailed: !!opts.isParseFailed?.(result) }))
+  let parseFailed = false
+  try {
+    parseFailed = !!opts.isParseFailed?.(result)
+  } catch {
+    // a failing predicate must not drop the trace
+  }
+  emit(parseFailed)
   return result
 }
