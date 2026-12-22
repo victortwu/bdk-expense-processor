@@ -39,10 +39,35 @@ describe('HUMAN_ACTIONS', () => {
 })
 
 describe('isHumanOverride', () => {
-  it.each(['auto', 'skip'])('machine %s + any known human action is an override', (machine) => {
+  // CHANGED (was it.each(['auto','skip']) over every HUMAN_ACTION): a human skip after a machine skip
+  // agrees with the machine, so for machine skip only booking actions count (decision 2).
+  it('machine auto + any known human action is an override', () => {
     for (const a of HUMAN_ACTIONS) {
-      expect(isHumanOverride(decided(machine, [act(a)]))).toBe(true)
+      expect(isHumanOverride(decided('auto', [act(a)]))).toBe(true)
     }
+  })
+
+  it('machine skip + a booking action (any ledgerResult) is an override', () => {
+    for (const a of ['correct_and_submit', 'set_account', 'submit', 'retry']) {
+      expect(isHumanOverride(decided('skip', [act(a)]))).toBe(true)
+      expect(isHumanOverride(decided('skip', [act(a, 'failed')]))).toBe(true)
+      expect(isHumanOverride(decided('skip', [act(a, 'submitted')]))).toBe(true)
+    }
+  })
+
+  it('machine skip + human skip only agrees with the machine: NOT an override', () => {
+    expect(isHumanOverride(decided('skip', [act('skip')]))).toBe(false)
+    expect(isHumanOverride(decided('skip', [act('skip'), act('skip')]))).toBe(false)
+    expect(isHumanOverride(decided('skip', [act('skip', 'submitted')]))).toBe(false)
+  })
+
+  it('machine skip + approve_vendor only is NOT an override (nothing was booked)', () => {
+    expect(isHumanOverride(decided('skip', [act('approve_vendor')]))).toBe(false)
+  })
+
+  it('machine skip + human skip + human submit -> override', () => {
+    expect(isHumanOverride(decided('skip', [act('skip'), act('submit')]))).toBe(true)
+    expect(isHumanOverride(decided('skip', [act('skip'), act('submit', 'submitted')]))).toBe(true)
   })
 
   it.each(['auto', 'skip'])(
@@ -206,6 +231,27 @@ describe('overrideRateByVendor', () => {
     ])
     expect(Object.keys(r).sort()).toEqual(['__proto__', 'constructor'])
     expect(({} as Record<string, unknown>).decided).toBeUndefined()
+  })
+
+  it('machine skip + human skip is not counted as overridden; skip + skip + submit is', () => {
+    const items = [
+      decided('skip', [act('skip')], 'v'),
+      decided('skip', [act('skip'), act('submit')], 'v'),
+      decided('skip', [act('retry', 'failed')], 'v'),
+      decided('skip', undefined, 'v'),
+    ]
+    expect(overrideRateByVendor(items)).toEqual({ v: { decided: 4, overridden: 2, rate: 0.5 } })
+  })
+
+  it('rate is computed from the integer counts (overridden / decided), exactly', () => {
+    const items = [
+      ...Array.from({ length: 7 }, () => decided('auto', [act('submit')], 'v')),
+      ...Array.from({ length: 3 }, () => decided('auto', undefined, 'v')),
+    ]
+    const r = overrideRateByVendor(items).v
+    expect(Number.isInteger(r.decided) && Number.isInteger(r.overridden)).toBe(true)
+    expect(r.rate).toBe(r.overridden / r.decided)
+    expect(r.rate).toBe(0.7)
   })
 
   it('agrees with isHumanOverride item by item', () => {

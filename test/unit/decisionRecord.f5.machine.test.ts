@@ -17,6 +17,9 @@ import {
   DOC_PK,
   RULE,
   ddbMock,
+  ebMock,
+  PutEventsCommand,
+  purchasePosts,
   UpdateCommand,
   installHarnessHooks,
   resetMocks,
@@ -290,5 +293,49 @@ describe('F5 machine: redelivery', () => {
     expect(second.get(DOC_PK, 'state')?.status).toBe('submitted')
     expect(ledgerOf(second)).toMatchObject({ result: 'submitted' })
     expect(decisionItem(second)!['vendorKey' as never]).toBe('franz-bakery')
+  })
+})
+
+describe('F5 machine: ledger timing and meaning', () => {
+  it('17. ledger.at is taken right after bookExpense returns, BEFORE the submission_failed alert is sent', async () => {
+    const table = setup()
+    modelSays(bill())
+    qboRejectsPurchases()
+    let alertStart = 0
+    ebMock.on(PutEventsCommand).callsFake(async () => {
+      alertStart = Date.now()
+      await new Promise((r) => setTimeout(r, 400)) // a slow EventBridge
+      return {}
+    })
+
+    await expect(invoke()).resolves.toBeUndefined()
+
+    expect(alertStart).toBeGreaterThan(0) // the failed booking really alerted
+    expect(ledgerOf(table)).toMatchObject({ result: 'failed' })
+    const at = Date.parse((ledgerOf(table) as { at: string }).at)
+    expect(at).toBeLessThanOrEqual(alertStart + 50) // not after the 400 ms the alert took
+  })
+
+  it('18. "ledger" means the LAST booking attempt: a later run that books nothing keeps the earlier ledger while decidedBy is overwritten', async () => {
+    const first = setup()
+    modelSays(bill())
+    qboRejectsPurchases()
+    await invoke()
+    const before = decisionItem(first) as Record<string, unknown>
+    expect(before.ledger).toMatchObject({ result: 'failed' })
+    expect((before.decidedBy as { action: string }).action).toBe('auto')
+
+    resetMocks()
+    const second = setup({
+      rule: { ...RULE, autoSubmit: false }, // this run decides 'hold': no booking attempted
+      seed: [...first.store.values()],
+    })
+    modelSays(bill())
+    await invoke()
+
+    const after = decisionItem(second) as Record<string, unknown>
+    expect(purchasePosts()).toBe(0)
+    expect((after.decidedBy as { action: string }).action).toBe('hold') // overwritten by the later run
+    expect(after.ledger).toEqual(before.ledger) // earlier attempt still the "last booking attempt"
   })
 })

@@ -53,6 +53,7 @@ import {
   type FakeTable,
 } from '../helpers/handlerHarness'
 import * as bookExpenseModule from '../../lambdas/shared/booking/bookExpense'
+import * as listCacheModule from '../../lambdas/shared/qbo/listCache'
 import { approveVendor } from '../../lambdas/api/handlers/approveVendor'
 import { correctAndSubmit } from '../../lambdas/api/handlers/correctAndSubmit'
 import { getExpense } from '../../lambdas/api/handlers/getExpense'
@@ -1081,5 +1082,141 @@ describe('F5: NO API CHANGE - GET /expenses/{id} exposes decidedBy only', () => 
     expect(after).toContain('decidedBy')
     for (const f of ['humanActions', 'ledger', 'vendorKey']) expect(after).not.toContain(f)
     expect(humanActionsOf(table)).toHaveLength(1) // the action really was recorded
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Decision 1: the records of a batch are written AFTER the per-document loop, concurrently, each
+// isolated by `safely`, so hung writes add ~one safely timeout to the request, whatever N is.
+describe('F5 human: bulk latency is bounded per request, not per document', () => {
+  const N = 20
+  const ids = Array.from({ length: N }, (_, i) => `D${i}`)
+  const bulk: {
+    name: string
+    action: string
+    status: string
+    run: () => Promise<Res>
+  }[] = [
+    {
+      name: 'submitExpenses',
+      action: 'submit',
+      status: 'ready',
+      run: () => submitExpenses(evt({ documentIds: ids }), ddb) as Promise<Res>,
+    },
+    {
+      name: 'retryExpenses',
+      action: 'retry',
+      status: 'failed',
+      run: () => retryExpenses(evt({ documentIds: ids }), ddb) as Promise<Res>,
+    },
+    {
+      name: 'skipExpenses',
+      action: 'skip',
+      status: 'ready',
+      run: () => skipExpenses(evt({ documentIds: ids }), ddb) as Promise<Res>,
+    },
+  ]
+  const seedAll = (status: string) => ids.map((id) => state(id, { status }))
+
+  // Real timers. The timeout is 60 s (not 15 s) on purpose: before the change the handler needs
+  // ~2 s x 20 = 40 s, and the test must let it finish so a RED run leaves no work running into the
+  // next test. After the change the test takes ~2 s.
+  it.each(bulk)(
+    '$name: 20 documents x hung decision writes -> identical response in < 5 s, all hung writes isolated',
+    async (b) => {
+      const okTable = boot(seedAll(b.status))
+      const okRes = await b.run()
+      const expected = fingerprint(okTable, okRes, ids)
+      expect(humanWrites()).toHaveLength(N) // baseline wrote one entry per document
+
+      resetMocks()
+      const table = boot(seedAll(b.status))
+      ddbMock
+        .on(UpdateCommand, { Key: { sk: 'decision' } })
+        .callsFake(() => new Promise(() => undefined))
+      const t0 = Date.now()
+      const res = await b.run()
+      const elapsed = Date.now() - t0
+
+      expect(fingerprint(table, res, ids)).toEqual(expected)
+      expect(obsFailureLogs()).toHaveLength(N)
+      expect(elapsed).toBeLessThan(5000)
+    },
+    60000,
+  )
+
+  it.each(bulk)(
+    '$name: working writes -> every document has its entry, written after ITS OWN booking outcome',
+    async (b) => {
+      const table = boot(seedAll(b.status))
+      const order: string[] = []
+      const orig = table.store.set.bind(table.store)
+      table.store.set = ((k: string, v: Item) => {
+        const [pk, sk] = k.split('|')
+        if (sk === 'decision') order.push(`DECISION:${pk}`)
+        else if (sk === 'state' && (v.status === 'submitted' || v.status === 'skipped'))
+          order.push(`OUTCOME:${pk}`)
+        return orig(k, v)
+      }) as typeof table.store.set
+
+      const res = await b.run()
+
+      expect(res.statusCode).toBe(200)
+      for (const id of ids) {
+        const entries = humanActionsOf(table, id)
+        expect(entries).toHaveLength(1)
+        expect(entries[0]).toMatchObject({ action: b.action })
+        const outcome = order.indexOf(`OUTCOME:DOC#${id}`)
+        const decision = order.indexOf(`DECISION:DOC#${id}`)
+        expect(outcome).toBeGreaterThanOrEqual(0)
+        expect(decision).toBeGreaterThan(outcome)
+      }
+      expect(humanWrites()).toHaveLength(N)
+    },
+    60000,
+  )
+
+  it.each(bulk)(
+    "$name: one hung and one rejecting write among working ones: other documents' entries are written",
+    async (b) => {
+      const table = boot(seedAll(b.status))
+      ddbMock
+        .on(UpdateCommand, { Key: { pk: 'DOC#D3', sk: 'decision' } })
+        .callsFake(() => new Promise(() => undefined))
+      ddbMock
+        .on(UpdateCommand, { Key: { pk: 'DOC#D7', sk: 'decision' } })
+        .rejects(new Error('SYNTHETIC boom'))
+
+      const res = await b.run()
+
+      expect(res.statusCode).toBe(200)
+      for (const id of ids) {
+        expect(humanActionsOf(table, id)).toHaveLength(id === 'D3' || id === 'D7' ? 0 : 1)
+      }
+    },
+    60000,
+  )
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+describe('F5 human: approveVendor records before the cache invalidation', () => {
+  it('invalidateCache throws (-> 500): the entry was already recorded, and it was recorded BEFORE the call', async () => {
+    const s = scenarios.find((x) => x.name === 'approveVendor')!
+    const table = boot(s.seed)
+    s.before?.()
+    let recordedWhenCalled = -1
+    const spy = jest.spyOn(listCacheModule, 'invalidateCache').mockImplementation(async () => {
+      recordedWhenCalled = humanActionsOf(table).length
+      throw new Error('SYNTHETIC invalidate failure')
+    })
+
+    const res = await s.run()
+
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(recordedWhenCalled).toBe(1)
+    expect(res.statusCode).toBe(500)
+    expect(humanActionsOf(table)).toEqual([
+      { action: 'approve_vendor', at: expect.stringMatching(ISO) },
+    ])
   })
 })
