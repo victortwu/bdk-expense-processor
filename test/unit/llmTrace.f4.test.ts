@@ -188,6 +188,36 @@ describe('F4 timedModelCall: measures one call, records once, never alters the c
     expect(record.mock.calls[0][0].errorName).toBe('UnknownError')
   })
 
+  it('an Error whose name getter throws is still rethrown as the same object, trace records UnknownError', async () => {
+    const err = new Error('x')
+    Object.defineProperty(err, 'name', {
+      get() {
+        throw new Error('getter boom')
+      },
+    })
+    const record = jest.fn()
+    const caught = await timedModelCall({
+      modelId: MODEL,
+      systemPrompt: PROMPT,
+      send: () => Promise.reject(err),
+      record,
+    }).catch((e) => e)
+    expect(caught).toBe(err)
+    expect(record.mock.calls[0][0].errorName).toBe('UnknownError')
+  })
+
+  it('an Error with an empty name records UnknownError (a failed call never looks like a success)', async () => {
+    const err = Object.assign(new Error('x'), { name: '' })
+    const record = jest.fn()
+    await timedModelCall({
+      modelId: MODEL,
+      systemPrompt: PROMPT,
+      send: () => Promise.reject(err),
+      record,
+    }).catch(() => undefined)
+    expect(record.mock.calls[0][0].errorName).toBe('UnknownError')
+  })
+
   it('a synchronous throw inside send is rethrown unchanged and recorded', async () => {
     const err = new TypeError('sync boom')
     const record = jest.fn()
