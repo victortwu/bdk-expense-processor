@@ -297,7 +297,7 @@ export const handler: SQSHandler = async (event) => {
         const autoSubmit = vendorRule?.autoSubmit !== false
         logger.info('AutoSubmit decision', { autoSubmit, vendorName })
         if (autoSubmit) {
-          const result = await bookReady({
+          const ledger = await bookReady({
             detail,
             qboVendorRef,
             invoiceNumber,
@@ -311,7 +311,7 @@ export const handler: SQSHandler = async (event) => {
             ruleResult,
             originalUri,
           })
-          trace.ledger = { result, at: new Date().toISOString() }
+          trace.ledger = ledger
         }
         // If autoSubmit is false, status stays 'ready' for manual submission
       }
@@ -528,7 +528,7 @@ interface BookReadyParams {
 }
 
 /** Book a persisted `ready` expense through the shared path and raise the matching alerts. */
-const bookReady = async (p: BookReadyParams): Promise<LedgerResult> => {
+const bookReady = async (p: BookReadyParams): Promise<{ result: LedgerResult; at: string }> => {
   const { detail, ruleResult, qboVendorRef } = p
   const { documentId } = detail
   const vendorName = detail.vendorName
@@ -554,8 +554,10 @@ const bookReady = async (p: BookReadyParams): Promise<LedgerResult> => {
     getBookingDeps(),
   )
 
+  // Stamped before reportOutcome: alert emission latency is not booking time.
+  const at = new Date().toISOString()
   await reportOutcome(outcome, documentId, vendorName)
-  return outcome.kind
+  return { result: outcome.kind, at }
 }
 
 const reportOutcome = async (

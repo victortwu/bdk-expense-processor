@@ -1,5 +1,5 @@
 import { expenseRepo } from '../../shared/expense/expenseRepo'
-import { recordHumanAction } from '../../shared/expense/recordHumanAction'
+import { PendingHumanAction, recordHumanActions } from '../../shared/expense/recordHumanAction'
 import { ExpenseStatus } from '../../shared/expense/status'
 import { ApiError, ApiHandler, parseJsonBody, respond } from '../../shared/http/respond'
 import { TABLE_NAME } from '../constants'
@@ -18,6 +18,7 @@ export const skipExpenses: ApiHandler = async (event, ddb) => {
   const repo = expenseRepo(ddb, TABLE_NAME)
   const skipReason =
     typeof reason === 'string' ? reason.trim().slice(0, MAX_REASON_LENGTH) || undefined : undefined
+  const pending: PendingHumanAction[] = []
   const results: { documentId: string; success: boolean; error?: string }[] = []
 
   for (const documentId of documentIds) {
@@ -30,7 +31,7 @@ export const skipExpenses: ApiHandler = async (event, ddb) => {
       })
       if (skipped) {
         results.push({ documentId, success: true })
-        await recordHumanAction(ddb, TABLE_NAME, documentId, 'skip')
+        pending.push({ documentId, action: 'skip' })
       } else {
         const existing = await repo.get(documentId)
         results.push({
@@ -50,6 +51,8 @@ export const skipExpenses: ApiHandler = async (event, ddb) => {
       })
     }
   }
+
+  await recordHumanActions(ddb, TABLE_NAME, pending)
 
   const skipped = results.filter((r) => r.success).length
   return respond(200, { skipped, failed: results.length - skipped, results })

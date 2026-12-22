@@ -47,3 +47,20 @@ export const recordHumanAction = async (
     }
   })
 }
+
+export interface PendingHumanAction {
+  documentId: string
+  action: HumanActionName
+  ledgerResult?: LedgerResult
+}
+
+/** Batch form: writes run concurrently after the loop, so added latency is about one `safely` timeout. */
+export const recordHumanActions = async (
+  ddb: DynamoDBDocumentClient,
+  tableName: string,
+  entries: readonly PendingHumanAction[],
+): Promise<void> => {
+  await Promise.all(
+    entries.map((e) => recordHumanAction(ddb, tableName, e.documentId, e.action, e.ledgerResult)),
+  )
+}
