@@ -101,6 +101,25 @@ export interface OverrideTrace {
   documentProfileHash?: string
 }
 
+export type LlmCall = 'intent' | 'line_items'
+
+/** One Bedrock call (REQ-OBS-4). No prompt, document, model output or error message, ever. */
+export interface LlmCallTrace {
+  modelId: string
+  /** First 16 hex chars of SHA-256 of the system prompt actually sent. */
+  promptHash: string
+  latencyMs: number
+  /** The parser took its fallback path. */
+  parseFailed: boolean
+  /** Set only when the call threw. */
+  errorName?: string
+}
+
+/** Receives one call's trace. Fire and forget: a failure of it must never reach the caller. */
+export type LlmTraceSink = (trace: LlmCallTrace) => unknown
+
+export type LlmTrace = Partial<Record<LlmCall, LlmCallTrace>>
+
 /** Per-record facts collected while the booking path runs; flushed once at the end. */
 export interface DecisionTrace {
   /** True once this run wrote the booking state. */
@@ -116,6 +135,8 @@ export interface DecisionTrace {
   rules?: RulesFacts
   /** No QBO vendor was resolved. */
   vendorNotFound?: boolean
+  /** The Bedrock calls that completed or failed in this run. */
+  llm?: LlmTrace
 }
 
 export interface DecisionRecord {
@@ -125,6 +146,7 @@ export interface DecisionRecord {
   intent?: IntentSnapshot
   decidedBy?: DecidedBy
   overrides?: OverrideTrace
+  llm?: LlmTrace
 }
 
 const MAX_RATIONALE = 1000
@@ -265,6 +287,7 @@ export const toDecisionRecord = (trace: DecisionTrace): DecisionRecord | undefin
     ...(trace.intent ? { intent: toIntentSnapshot(trace.intent.result, trace.intent.source) } : {}),
     ...(decidedBy ? { decidedBy } : {}),
     ...(overrides ? { overrides } : {}),
+    ...(trace.llm && Object.keys(trace.llm).length > 0 ? { llm: trace.llm } : {}),
   }
 }
 

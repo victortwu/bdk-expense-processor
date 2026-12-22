@@ -24,6 +24,8 @@ import { logger } from '../shared/utils/logger'
 import { safely } from '../shared/utils/safely'
 import {
   DecisionTrace,
+  LlmCall,
+  LlmTraceSink,
   RawIntent,
   recordDecision,
   toDecisionRecord,
@@ -37,6 +39,11 @@ export const handler: SQSHandler = async (event) => {
   for (const record of event.Records) {
     // Observability only (Epic F): never read by the booking path.
     const trace: DecisionTrace = { committed: false }
+    const recordLlm =
+      (call: LlmCall): LlmTraceSink =>
+      (t) => {
+        trace.llm = { ...trace.llm, [call]: t }
+      }
     try {
       const eventBridgeEvent = JSON.parse(record.body)
       const detail = eventBridgeEvent.detail as DocumentProcessedDetail
@@ -182,6 +189,7 @@ export const handler: SQSHandler = async (event) => {
           vendorId: qboVendorRef.value,
           documentProfile: vendorRule?.documentProfile,
           noInvoiceNumber: vendorRule?.noInvoiceNumber,
+          onLlmTrace: recordLlm('intent'),
         })
 
         invoiceNumber = intent.invoiceNumber
@@ -230,6 +238,7 @@ export const handler: SQSHandler = async (event) => {
         qboVendorRef,
         rule: vendorRule,
         config,
+        onLlmTrace: recordLlm('line_items'),
       })
       trace.rules = {
         status: ruleResult.status,
@@ -321,6 +330,7 @@ interface IntentGateParams {
   vendorId: string
   documentProfile?: string
   noInvoiceNumber?: boolean
+  onLlmTrace?: LlmTraceSink
 }
 
 /**
@@ -337,7 +347,7 @@ const runIntentGate = async (
   intent: IntentResult
   raw: RawIntent
 }> => {
-  const { detail, extractedText, vendorId, documentProfile, noInvoiceNumber } = params
+  const { detail, extractedText, vendorId, documentProfile, noInvoiceNumber, onLlmTrace } = params
   // A printed negative Total (credit/return) wins over a positive stored amount: decideBooking
   // then sends it to review (non_positive_amount).
   const storedAmount = parseAmount(detail.amounts?.[0])
@@ -347,7 +357,7 @@ const runIntentGate = async (
   // Stage 2 — advisory lifecycle classification. Guard missing text (fail safe:
   // empty text → unknown/low → Stage 3 routes to needs_review).
   const classified: IntentResult = extractedText
-    ? await classifyIntent(extractedText, documentProfile)
+    ? await classifyIntent(extractedText, documentProfile, onLlmTrace)
     : {
         financialIntent: 'unknown',
         referencedInvoiceNumbers: [],
