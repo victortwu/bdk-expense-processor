@@ -12,6 +12,17 @@ export interface TimedModelCallOptions<T> {
   isParseFailed?: (result: T) => boolean
 }
 
+/** At most 64 chars of the error's name; a hostile or missing name must not change the call's error. */
+const errorNameOf = (err: unknown): string => {
+  try {
+    if (err instanceof Error && typeof err.name === 'string')
+      return err.name.slice(0, 64) || 'UnknownError'
+  } catch {
+    // fall through
+  }
+  return 'UnknownError'
+}
+
 /** Runs `send` once and records {modelId, promptHash, latencyMs, parseFailed, errorName?}. */
 export const timedModelCall = async <T>(opts: TimedModelCallOptions<T>): Promise<T> => {
   const start = performance.now()
@@ -34,10 +45,7 @@ export const timedModelCall = async <T>(opts: TimedModelCallOptions<T>): Promise
   try {
     result = await opts.send()
   } catch (err) {
-    emit(
-      false,
-      err instanceof Error && typeof err.name === 'string' ? err.name.slice(0, 64) : 'UnknownError',
-    )
+    emit(false, errorNameOf(err))
     throw err
   }
   let parseFailed = false
