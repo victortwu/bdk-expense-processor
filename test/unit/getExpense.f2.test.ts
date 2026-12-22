@@ -71,7 +71,10 @@ beforeEach(() => {
   jest.spyOn(logger, 'error').mockImplementation(() => undefined)
   jest.spyOn(console, 'error').mockImplementation(() => undefined)
 })
-afterEach(() => jest.restoreAllMocks())
+afterEach(() => {
+  jest.useRealTimers()
+  jest.restoreAllMocks()
+})
 
 const body = (r: { body: string }) => JSON.parse(r.body)
 
@@ -172,6 +175,31 @@ describe('getExpense + decidedBy (F2, D7)', () => {
     const res = await getExpense(event(DOC_ID), ddb)
 
     expect(res.statusCode).toBe(200)
+    expect(res.body).toBe(JSON.stringify(STATE))
+  })
+
+  it('only the five DecidedBy fields are returned: extra keys and non-string values on a stored decidedBy are dropped', async () => {
+    const stored = {
+      ...DECIDED_BY,
+      note: 'SYNTHETIC-EXTRA-TEXT',
+      nested: { a: 1 },
+      guard: { not: 'a string' },
+    }
+    installFakeTable(ddbMock, [STATE, { ...DECISION, decidedBy: stored }])
+
+    const res = await getExpense(event(DOC_ID), ddb)
+
+    const { guard: _g, ...withoutGuard } = DECIDED_BY
+    expect(res.body).toBe(JSON.stringify({ ...STATE, decidedBy: withoutGuard }))
+    expect(res.body).not.toContain('SYNTHETIC-EXTRA-TEXT')
+  })
+
+  it('a stored decidedBy missing a required field (stage, action or reasonCode) is not echoed', async () => {
+    const { reasonCode: _r, ...partial } = DECIDED_BY
+    installFakeTable(ddbMock, [STATE, { ...DECISION, decidedBy: partial }])
+
+    const res = await getExpense(event(DOC_ID), ddb)
+
     expect(res.body).toBe(JSON.stringify(STATE))
   })
 

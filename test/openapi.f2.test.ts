@@ -121,6 +121,10 @@ describe('docs/openapi.yaml: DecidedBy', () => {
     expect([...outcome.enum].sort()).toEqual([...DECISION_OUTCOMES].sort())
   })
 
+  it('DecidedBy forbids additional properties (the handler returns only the five fields)', () => {
+    expect(decidedBy.additionalProperties).toBe(false)
+  })
+
   it('getExpense 200 response has an OPTIONAL decidedBy that is a $ref to DecidedBy', () => {
     const schema = response200('/expenses/{documentId}')
     const p = properties(schema)
