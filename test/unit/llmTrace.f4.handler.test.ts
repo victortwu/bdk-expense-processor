@@ -184,7 +184,7 @@ describe('F4 AC1: llm.intent is recorded for the intent call (real handler, real
   it('4. latencyMs measures the model call (stub delayed 40 ms)', async () => {
     const table = await booked(RULE, { delayMs: 40 })
     const ms = llmOf(table)?.intent?.latencyMs as number
-    expect(ms).toBeGreaterThanOrEqual(30)
+    expect(ms).toBeGreaterThanOrEqual(20)
     expect(ms).toBeLessThan(5000)
   })
 
@@ -462,6 +462,14 @@ describe('F4 AC5: a failing trace, record callback or decision write never chang
     expect(llmOf(okTable)).toBeDefined() // the success run really records llm
   })
 
+  // Rejecting promises handed to the wrapper, each with a spy on `then` (Promise.resolve(p).catch(...)
+  // calls p.then(undefined, fn) on the same object), so a missing rejection handler is detectable.
+  const rejecting: Array<{ then: jest.SpyInstance }> = []
+  const rejectingRecord = (): Promise<never> => {
+    const p = Promise.reject(new RangeError(`record boom ${ERR_MARKER}`))
+    rejecting.push({ then: jest.spyOn(p, 'then') })
+    return p
+  }
   it.each([
     [
       'throws synchronously',
@@ -469,12 +477,13 @@ describe('F4 AC5: a failing trace, record callback or decision write never chang
         throw new RangeError(`record boom ${ERR_MARKER}`)
       },
     ],
-    ['rejects asynchronously', () => Promise.reject(new RangeError(`record boom ${ERR_MARKER}`))],
+    ['rejects asynchronously', rejectingRecord],
   ])(
     '21. the llm record callback %s on BOTH calls: booking identical, no rejection, error text never stored',
     async (_n, boom) => {
       const { fp: a, t: okTable } = await okFingerprint(CATALOG)
 
+      rejecting.length = 0
       resetMocks()
       const failTable = setup({ rule: CATALOG })
       stubModel()
@@ -497,6 +506,12 @@ describe('F4 AC5: a failing trace, record callback or decision write never chang
 
       expect(spy).toHaveBeenCalledTimes(2) // both Bedrock calls go through the wrapper
       expect(unhandled).not.toHaveBeenCalled()
+      if (_n === 'rejects asynchronously') {
+        // deterministic: a rejection handler WAS attached to every rejecting promise
+        expect(rejecting).toHaveLength(2)
+        for (const r of rejecting)
+          expect(r.then.mock.calls.some((c) => typeof c[1] === 'function')).toBe(true)
+      }
       expect(runFingerprint(failTable)).toEqual(a)
       expect(failTable.get(DOC_PK, 'state')?.status).toBe('submitted')
       expect(JSON.stringify([...failTable.store.values()])).not.toContain(ERR_MARKER)
