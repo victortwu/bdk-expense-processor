@@ -31,6 +31,10 @@ Parsely DocumentProcessed event (EventBridge)
 
 Accrual policy: the bill is the booking event. Reminders and statements never book. A receipt books nothing unless it references a charge that is already booked, and a receipt for an unrecorded bill goes to review. The intent LLM is advisory. The booking decision is a pure function with no AWS or LLM calls, so it can be unit tested.
 
+## Decision record
+
+For each document whose booking state it writes, the event handler also writes a `DOC#{documentId}/decision` item next to the expense row: the intent model's answer before any rule override, and `decidedBy` (stage, action, reason code and the guard that fired). `GET /expenses/{documentId}` returns `decidedBy` (only its documented fields); list and stats responses do not. The write happens after the booking attempt, the handler waits for it at most 2 seconds, and it is best effort: if it fails, the booking and the expense row are unchanged.
+
 ## Safety model
 
 - **Bias to not booking.** Low confidence, unknown intent, and any ambiguity produce `needs_input` (review) instead of a purchase.

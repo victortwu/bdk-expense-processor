@@ -58,6 +58,32 @@ export const RULE: Item = {
   autoSubmit: true,
 }
 
+/**
+ * The fixed `decidedBy.reasonCode` set (spec section 4), pinned here as literals so tests check the
+ * contract independently of the implementation's exported array.
+ */
+export const REASONS = [
+  'bill',
+  'duplicate_charge',
+  'low_intent_confidence',
+  'reminder',
+  'statement',
+  'unknown_intent',
+  'receipt_for_booked_charge',
+  'receipt_without_recorded_bill',
+  'multiple_invoice_references',
+  'non_positive_amount',
+  'possible_duplicate_fallback_key',
+  'vendor_not_found',
+  'rules_math_error',
+  'rules_pick_expense_account',
+  'rules_unmatched_items',
+  'rules_new_vendor',
+  'auto_submit_off',
+  'rules_ready',
+  'other',
+]
+
 export const ISO_TS = /\d{4}-\d\d-\d\dT[\d:.]+Z/g
 
 // ── SQS entry ──
@@ -185,7 +211,15 @@ export const stateItem = (over: Item = {}): Item => ({
 
 // ── decision item + DynamoDB call helpers ──
 export const decisionItem = (table: FakeTable) =>
-  table.get(DOC_PK, 'decision') as (Item & { intent?: Record<string, unknown> }) | undefined
+  table.get(DOC_PK, 'decision') as
+    (Item & { intent?: Record<string, unknown>; decidedBy?: Record<string, unknown> }) | undefined
+
+/** A charge marker as bookExpense leaves it: the dedup read of the intent gate finds this. */
+export const chargeMarker = (pk: string, qboPurchaseId = 'EXISTING-9'): Item => ({
+  pk,
+  sk: 'marker',
+  qboPurchaseId,
+})
 
 const isDecisionCall = (c: { args: unknown[] }) => {
   const input = (c.args[0] as { input: { Key?: { sk?: string }; Item?: { sk?: string } } }).input
