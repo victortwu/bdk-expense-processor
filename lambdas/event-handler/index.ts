@@ -332,7 +332,7 @@ export const handler: SQSHandler = async (event) => {
     } finally {
       // After the booking path, only when this run wrote the state, and never able to fail it.
       let decision: ReturnType<typeof toDecisionRecord>
-      await safely('Decision record build failed', () => {
+      await safely('Observability write failed', () => {
         decision = toDecisionRecord(trace)
       })
       const decisionRecord = decision
