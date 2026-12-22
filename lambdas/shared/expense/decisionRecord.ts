@@ -3,9 +3,9 @@
  * (spec .kiro/specs/expense-observability/spec.md, D1-D6). Written by `recordDecision` only,
  * with flat SET assignments so fields owned by other writers survive.
  */
-import { createHash } from 'node:crypto'
 import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import { decisionKey } from '../keys'
+import { promptHash } from '../utils/promptHash'
 
 /** The fixed enums of `decidedBy` (spec section 4). `docs/openapi.yaml` must list the same values. */
 export const DECISION_STAGES = ['vendor', 'intent', 'rules'] as const
@@ -101,6 +101,26 @@ export interface OverrideTrace {
   documentProfileHash?: string
 }
 
+export type LlmCall = 'intent' | 'line_items'
+
+/** One Bedrock call (REQ-OBS-4). No prompt, document, model output or error message, ever. */
+export interface LlmCallTrace {
+  modelId: string
+  /** First 16 hex chars of SHA-256 of the system prompt actually sent. */
+  promptHash: string
+  /** Wall time of the send, including SDK-internal retries and response parsing. */
+  latencyMs: number
+  /** The parser took its fallback path. */
+  parseFailed: boolean
+  /** Set only when the call threw. */
+  errorName?: string
+}
+
+/** Receives one call's trace. Fire and forget: a failure of it must never reach the caller. */
+export type LlmTraceSink = (trace: LlmCallTrace) => unknown
+
+export type LlmTrace = Partial<Record<LlmCall, LlmCallTrace>>
+
 /** Per-record facts collected while the booking path runs; flushed once at the end. */
 export interface DecisionTrace {
   /** True once this run wrote the booking state. */
@@ -116,6 +136,8 @@ export interface DecisionTrace {
   rules?: RulesFacts
   /** No QBO vendor was resolved. */
   vendorNotFound?: boolean
+  /** The Bedrock calls that completed or failed in this run. */
+  llm?: LlmTrace
 }
 
 export interface DecisionRecord {
@@ -125,6 +147,7 @@ export interface DecisionRecord {
   intent?: IntentSnapshot
   decidedBy?: DecidedBy
   overrides?: OverrideTrace
+  llm?: LlmTrace
 }
 
 const MAX_RATIONALE = 1000
@@ -243,14 +266,26 @@ export const toOverrideTrace = (trace: DecisionTrace): OverrideTrace | undefined
     // classifyIntent only saw the profile when the model ran.
     ...(documentProfile && intent.source === 'model'
       ? {
-          documentProfileHash: createHash('sha256')
-            .update(documentProfile, 'utf8')
-            .digest('hex')
-            .slice(0, 16),
+          documentProfileHash: promptHash(documentProfile),
         }
       : {}),
   }
 }
+
+/** Copies only the known fields, so nothing else can reach the stored record. */
+const toLlmTrace = (llm: LlmTrace): LlmTrace =>
+  Object.fromEntries(
+    Object.entries(llm).map(([call, t]) => [
+      call,
+      {
+        modelId: t.modelId,
+        promptHash: t.promptHash,
+        latencyMs: t.latencyMs,
+        parseFailed: t.parseFailed,
+        ...(t.errorName !== undefined ? { errorName: t.errorName } : {}),
+      },
+    ]),
+  )
 
 /** The record to store for `trace`, or undefined when nothing should be written. */
 export const toDecisionRecord = (trace: DecisionTrace): DecisionRecord | undefined => {
@@ -265,6 +300,7 @@ export const toDecisionRecord = (trace: DecisionTrace): DecisionRecord | undefin
     ...(trace.intent ? { intent: toIntentSnapshot(trace.intent.result, trace.intent.source) } : {}),
     ...(decidedBy ? { decidedBy } : {}),
     ...(overrides ? { overrides } : {}),
+    ...(trace.llm && Object.keys(trace.llm).length > 0 ? { llm: toLlmTrace(trace.llm) } : {}),
   }
 }
 

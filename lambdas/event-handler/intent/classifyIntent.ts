@@ -16,6 +16,9 @@
  */
 import { InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime'
 import { bedrockClient } from '../../shared/aws/bedrockClient'
+import { timedModelCall } from '../../shared/aws/timedModelCall'
+import type { LlmTraceSink } from '../../shared/expense/decisionRecord'
+import { asParseFallback, isParseFallback } from '../../shared/utils/parseFallback'
 import { BEDROCK_MODEL_ID } from '../constants'
 import { FinancialIntent, IntentConfidence, IntentResult } from './types'
 
@@ -58,9 +61,11 @@ ${documentProfile}`
 export const classifyIntent = async (
   extractedText: string,
   documentProfile?: string,
+  onTrace?: LlmTraceSink,
 ): Promise<IntentResult> => {
+  const systemPrompt = buildPrompt(documentProfile)
   const payload = {
-    system: [{ text: buildPrompt(documentProfile) }],
+    system: [{ text: systemPrompt }],
     messages: [
       {
         role: 'user',
@@ -70,18 +75,25 @@ export const classifyIntent = async (
     inferenceConfig: { maxTokens: 512, temperature: 0 },
   }
 
-  const response = await bedrockClient.send(
-    new InvokeModelCommand({
-      modelId: BEDROCK_MODEL_ID,
-      contentType: 'application/json',
-      accept: 'application/json',
-      body: JSON.stringify(payload),
-    }),
-  )
+  const command = new InvokeModelCommand({
+    modelId: BEDROCK_MODEL_ID,
+    contentType: 'application/json',
+    accept: 'application/json',
+    body: JSON.stringify(payload),
+  })
 
-  const responseBody = JSON.parse(new TextDecoder().decode(response.body))
-  const outputText = responseBody.output?.message?.content?.[0]?.text || ''
-  return parseIntentResponse(outputText)
+  return timedModelCall({
+    modelId: BEDROCK_MODEL_ID,
+    systemPrompt,
+    send: async () => {
+      const response = await bedrockClient.send(command)
+      const responseBody = JSON.parse(new TextDecoder().decode(response.body))
+      const outputText = responseBody.output?.message?.content?.[0]?.text || ''
+      return parseIntentResponse(outputText)
+    },
+    record: (trace) => onTrace?.(trace),
+    isParseFailed: isParseFallback,
+  })
 }
 
 const VALID_INTENTS: FinancialIntent[] = ['bill', 'reminder', 'receipt', 'statement', 'unknown']
@@ -136,11 +148,11 @@ export const parseIntentResponse = (text: string): IntentResult => {
     }
   } catch {
     // Fail safe: unparseable → unknown/low → Stage 3 routes to needs_review.
-    return {
+    return asParseFallback({
       financialIntent: 'unknown',
       referencedInvoiceNumbers: [],
       intentConfidence: 'low',
       intentRationale: 'unparseable_model_output',
-    }
+    })
   }
 }

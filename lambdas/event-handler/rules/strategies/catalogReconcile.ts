@@ -1,3 +1,4 @@
+import type { LlmTraceSink } from '../../../shared/expense/decisionRecord'
 import { extractLineItems } from '../../utils/extractLineItems'
 import { DocumentProcessedDetail, RuleResult, VendorRule, ConfigDefaults } from '../../types'
 import { ParsedLine } from '../../../shared/expense/types'
@@ -8,6 +9,7 @@ export const catalogReconcile = async (
   extractedText: string,
   rule: VendorRule | null,
   config: ConfigDefaults,
+  onLlmTrace?: LlmTraceSink,
 ): Promise<RuleResult> => {
   const tolerance = config.arithmeticTolerance ?? DEFAULT_ARITHMETIC_TOLERANCE
 
@@ -18,7 +20,11 @@ export const catalogReconcile = async (
   const catchAllAccount = categoryToAccount['other'] || config.catchAllAccountRef
 
   // 1. Extract structured data via Bedrock (subtraction-based prompt)
-  const extraction = await extractLineItems(extractedText, rule?.config.extractionPrompt)
+  const extraction = await extractLineItems(
+    extractedText,
+    rule?.config.extractionPrompt,
+    onLlmTrace,
+  )
 
   if (!extraction.grandTotal || extraction.grandTotal <= 0) {
     return {

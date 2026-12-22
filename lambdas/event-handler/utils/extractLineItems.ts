@@ -1,5 +1,8 @@
 import { InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime'
 import { bedrockClient } from '../../shared/aws/bedrockClient'
+import { timedModelCall } from '../../shared/aws/timedModelCall'
+import type { LlmTraceSink } from '../../shared/expense/decisionRecord'
+import { asParseFallback, isParseFallback } from '../../shared/utils/parseFallback'
 import { BEDROCK_MODEL_ID } from '../constants'
 import { ExtractionResult } from '../types'
 
@@ -40,6 +43,7 @@ const DUPLICATE_RECEIPT_NOTE = `If the WHOLE receipt appears twice in the text (
 export const extractLineItems = async (
   extractedText: string,
   customPrompt?: string,
+  onTrace?: LlmTraceSink,
 ): Promise<ExtractionResult> => {
   const systemPrompt = `${customPrompt || DEFAULT_EXTRACTION_PROMPT}\n\n${DUPLICATE_RECEIPT_NOTE}`
 
@@ -63,12 +67,18 @@ export const extractLineItems = async (
     body: JSON.stringify(payload),
   })
 
-  const response = await bedrockClient.send(command)
-  const responseBody = JSON.parse(new TextDecoder().decode(response.body))
-
-  const outputText = responseBody.output?.message?.content?.[0]?.text || ''
-
-  return parseExtractionResponse(outputText)
+  return timedModelCall({
+    modelId: BEDROCK_MODEL_ID,
+    systemPrompt,
+    send: async () => {
+      const response = await bedrockClient.send(command)
+      const responseBody = JSON.parse(new TextDecoder().decode(response.body))
+      const outputText = responseBody.output?.message?.content?.[0]?.text || ''
+      return parseExtractionResponse(outputText)
+    },
+    record: (trace) => onTrace?.(trace),
+    isParseFailed: isParseFallback,
+  })
 }
 
 const parseExtractionResponse = (text: string): ExtractionResult => {
@@ -91,6 +101,6 @@ const parseExtractionResponse = (text: string): ExtractionResult => {
     }
   } catch {
     console.error('Failed to parse Bedrock extraction response:', text)
-    return { grandTotal: 0, tax: 0, deliveryFee: 0, nonFoodItems: [] }
+    return asParseFallback({ grandTotal: 0, tax: 0, deliveryFee: 0, nonFoodItems: [] })
   }
 }

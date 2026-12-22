@@ -1,6 +1,7 @@
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
 import { TABLE_NAME } from '../constants'
 import { DocumentProcessedDetail, RuleResult, VendorRule, ConfigDefaults } from '../types'
+import type { LlmTraceSink } from '../../shared/expense/decisionRecord'
 import { QboRef } from '../../shared/qbo/types'
 import { configDefaultsKey, hasRuleKey, ruleKey } from '../../shared/keys'
 import { catalogReconcile } from './strategies/catalogReconcile'
@@ -48,10 +49,21 @@ export interface ApplyRulesParams {
   qboVendorRef: QboRef
   rule: VendorRule | null
   config: ConfigDefaults
+  /** Observability only: receives the line-item extraction call's trace. */
+  onLlmTrace?: LlmTraceSink
 }
 
 export const applyRules = async (params: ApplyRulesParams): Promise<RuleResult> => {
-  const { detail, extractedText, isMultiLine, qboVendorId, qboVendorRef, rule, config } = params
+  const {
+    detail,
+    extractedText,
+    isMultiLine,
+    qboVendorId,
+    qboVendorRef,
+    rule,
+    config,
+    onLlmTrace,
+  } = params
 
   let result: RuleResult
 
@@ -59,16 +71,30 @@ export const applyRules = async (params: ApplyRulesParams): Promise<RuleResult> 
   if (rule) {
     switch (rule.ruleType) {
       case 'catalog_reconcile':
-        result = await catalogReconcile(detail, extractedText, rule, config)
+        result = await catalogReconcile(detail, extractedText, rule, config, onLlmTrace)
         break
       case 'amount_range':
         result = amountRange(detail, rule.config, rule, config)
         break
       default:
-        result = await inferStrategy(detail, extractedText, isMultiLine, qboVendorId, config)
+        result = await inferStrategy(
+          detail,
+          extractedText,
+          isMultiLine,
+          qboVendorId,
+          config,
+          onLlmTrace,
+        )
     }
   } else {
-    result = await inferStrategy(detail, extractedText, isMultiLine, qboVendorId, config)
+    result = await inferStrategy(
+      detail,
+      extractedText,
+      isMultiLine,
+      qboVendorId,
+      config,
+      onLlmTrace,
+    )
   }
 
   // Stamp the QBO vendor ref onto the payload if ready
@@ -85,9 +111,10 @@ const inferStrategy = async (
   isMultiLine: boolean,
   qboVendorId: string,
   config: ConfigDefaults,
+  onLlmTrace?: LlmTraceSink,
 ): Promise<RuleResult> => {
   if (isMultiLine) {
-    return catalogReconcile(detail, extractedText, null, config)
+    return catalogReconcile(detail, extractedText, null, config, onLlmTrace)
   }
   return simpleVendor(detail, qboVendorId, config)
 }
