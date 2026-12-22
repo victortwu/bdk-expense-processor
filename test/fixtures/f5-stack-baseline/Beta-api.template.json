@@ -1,0 +1,1390 @@
+{
+  "Parameters": {
+    "SsmParameterValueBetadatamgmtuserpoolidC96584B6F00A464EAD1953AFF4B05118Parameter": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/Beta/datamgmt/user-pool-id"
+    },
+    "SsmParameterValueBetadatamgmtuserpoolclientidC96584B6F00A464EAD1953AFF4B05118Parameter": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/Beta/datamgmt/user-pool-client-id"
+    },
+    "SsmParameterValueBetadatamgmtmachineclientidC96584B6F00A464EAD1953AFF4B05118Parameter": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/Beta/datamgmt/machine-client-id"
+    },
+    "SsmParameterValueBetadatamgmtmachineclientsecretstringC96584B6F00A464EAD1953AFF4B05118Parameter": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/Beta/datamgmt/machine-client-secret-string"
+    },
+    "SsmParameterValueBetadatamgmtqboapiurlC96584B6F00A464EAD1953AFF4B05118Parameter": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/Beta/datamgmt-qbo/api-url"
+    },
+    "SsmParameterValueBetadatamgmtapiurlC96584B6F00A464EAD1953AFF4B05118Parameter": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/Beta/datamgmt/api-url"
+    },
+    "SsmParameterValueBetadatamgmtexpenseprocessortablenameC96584B6F00A464EAD1953AFF4B05118Parameter": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/Beta/datamgmt-expense-processor/table-name"
+    },
+    "SsmParameterValueBetadatamgmtexpenseprocessorkmskeyarnC96584B6F00A464EAD1953AFF4B05118Parameter": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/Beta/datamgmt-expense-processor/kms-key-arn"
+    },
+    "SsmParameterValueBetadatamgmtprocessedbucketnameC96584B6F00A464EAD1953AFF4B05118Parameter": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/Beta/datamgmt/processed-bucket-name"
+    },
+    "SsmParameterValueBetadatamgmtprocessingkeyarnC96584B6F00A464EAD1953AFF4B05118Parameter": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/Beta/datamgmt/processing-key-arn"
+    },
+    "BootstrapVersion": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/cdk-bootstrap/hnb659fds/version",
+      "Description": "Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]"
+    }
+  },
+  "Resources": {
+    "ApiLambdaServiceRole1CC7D0F3": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Statement": [
+            {
+              "Action": "sts:AssumeRole",
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              }
+            }
+          ],
+          "Version": "2012-10-17"
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Join": [
+              "",
+              [
+                "arn:",
+                {
+                  "Ref": "AWS::Partition"
+                },
+                ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    "ApiLambdaServiceRoleDefaultPolicyF1B57697": {
+      "Type": "AWS::IAM::Policy",
+      "Properties": {
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": [
+                "dynamodb:BatchGetItem",
+                "dynamodb:Query",
+                "dynamodb:GetItem",
+                "dynamodb:Scan",
+                "dynamodb:ConditionCheckItem",
+                "dynamodb:BatchWriteItem",
+                "dynamodb:PutItem",
+                "dynamodb:UpdateItem",
+                "dynamodb:DeleteItem",
+                "dynamodb:DescribeTable"
+              ],
+              "Effect": "Allow",
+              "Resource": [
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":dynamodb:",
+                      {
+                        "Ref": "AWS::Region"
+                      },
+                      ":",
+                      {
+                        "Ref": "AWS::AccountId"
+                      },
+                      ":table/",
+                      {
+                        "Ref": "SsmParameterValueBetadatamgmtexpenseprocessortablenameC96584B6F00A464EAD1953AFF4B05118Parameter"
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":dynamodb:",
+                      {
+                        "Ref": "AWS::Region"
+                      },
+                      ":",
+                      {
+                        "Ref": "AWS::AccountId"
+                      },
+                      ":table/",
+                      {
+                        "Ref": "SsmParameterValueBetadatamgmtexpenseprocessortablenameC96584B6F00A464EAD1953AFF4B05118Parameter"
+                      },
+                      "/index/*"
+                    ]
+                  ]
+                }
+              ]
+            },
+            {
+              "Action": [
+                "dynamodb:GetRecords",
+                "dynamodb:GetShardIterator"
+              ],
+              "Effect": "Allow",
+              "Resource": [
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":dynamodb:",
+                      {
+                        "Ref": "AWS::Region"
+                      },
+                      ":",
+                      {
+                        "Ref": "AWS::AccountId"
+                      },
+                      ":table/",
+                      {
+                        "Ref": "SsmParameterValueBetadatamgmtexpenseprocessortablenameC96584B6F00A464EAD1953AFF4B05118Parameter"
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":dynamodb:",
+                      {
+                        "Ref": "AWS::Region"
+                      },
+                      ":",
+                      {
+                        "Ref": "AWS::AccountId"
+                      },
+                      ":table/",
+                      {
+                        "Ref": "SsmParameterValueBetadatamgmtexpenseprocessortablenameC96584B6F00A464EAD1953AFF4B05118Parameter"
+                      },
+                      "/index/*"
+                    ]
+                  ]
+                }
+              ]
+            },
+            {
+              "Action": "kms:Decrypt",
+              "Effect": "Allow",
+              "Resource": {
+                "Ref": "SsmParameterValueBetadatamgmtexpenseprocessorkmskeyarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+              }
+            },
+            {
+              "Action": [
+                "kms:Encrypt",
+                "kms:ReEncrypt*",
+                "kms:GenerateDataKey*"
+              ],
+              "Effect": "Allow",
+              "Resource": {
+                "Ref": "SsmParameterValueBetadatamgmtexpenseprocessorkmskeyarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+              }
+            },
+            {
+              "Action": [
+                "s3:GetObject*",
+                "s3:GetBucket*",
+                "s3:List*"
+              ],
+              "Effect": "Allow",
+              "Resource": [
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":s3:::",
+                      {
+                        "Ref": "SsmParameterValueBetadatamgmtprocessedbucketnameC96584B6F00A464EAD1953AFF4B05118Parameter"
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":s3:::",
+                      {
+                        "Ref": "SsmParameterValueBetadatamgmtprocessedbucketnameC96584B6F00A464EAD1953AFF4B05118Parameter"
+                      },
+                      "/*"
+                    ]
+                  ]
+                }
+              ]
+            },
+            {
+              "Action": "kms:Decrypt",
+              "Effect": "Allow",
+              "Resource": {
+                "Ref": "SsmParameterValueBetadatamgmtprocessingkeyarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+              }
+            }
+          ],
+          "Version": "2012-10-17"
+        },
+        "PolicyName": "ApiLambdaServiceRoleDefaultPolicyF1B57697",
+        "Roles": [
+          {
+            "Ref": "ApiLambdaServiceRole1CC7D0F3"
+          }
+        ]
+      }
+    },
+    "ApiLambda91D2282D": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Code": {
+          "S3Bucket": {
+            "Fn::Sub": "cdk-hnb659fds-assets-${AWS::AccountId}-${AWS::Region}"
+          },
+          "S3Key": "<asset-hash>.zip"
+        },
+        "Environment": {
+          "Variables": {
+            "TABLE_NAME": {
+              "Ref": "SsmParameterValueBetadatamgmtexpenseprocessortablenameC96584B6F00A464EAD1953AFF4B05118Parameter"
+            },
+            "QBO_SERVICE_URL": {
+              "Ref": "SsmParameterValueBetadatamgmtqboapiurlC96584B6F00A464EAD1953AFF4B05118Parameter"
+            },
+            "PARSELY_API_URL": {
+              "Ref": "SsmParameterValueBetadatamgmtapiurlC96584B6F00A464EAD1953AFF4B05118Parameter"
+            },
+            "COGNITO_TOKEN_URL": {
+              "Fn::Join": [
+                "",
+                [
+                  "https://parsely-beta.auth.",
+                  {
+                    "Ref": "AWS::Region"
+                  },
+                  ".amazoncognito.com/oauth2/token"
+                ]
+              ]
+            },
+            "MACHINE_CLIENT_ID": {
+              "Ref": "SsmParameterValueBetadatamgmtmachineclientidC96584B6F00A464EAD1953AFF4B05118Parameter"
+            },
+            "MACHINE_CLIENT_SECRET": {
+              "Ref": "SsmParameterValueBetadatamgmtmachineclientsecretstringC96584B6F00A464EAD1953AFF4B05118Parameter"
+            }
+          }
+        },
+        "FunctionName": "Beta-BDK-ExpenseProcessor-Api",
+        "Handler": "index.handler",
+        "Role": {
+          "Fn::GetAtt": [
+            "ApiLambdaServiceRole1CC7D0F3",
+            "Arn"
+          ]
+        },
+        "Runtime": "nodejs20.x",
+        "Timeout": 30
+      },
+      "DependsOn": [
+        "ApiLambdaServiceRoleDefaultPolicyF1B57697",
+        "ApiLambdaServiceRole1CC7D0F3"
+      ]
+    },
+    "ExpenseProcessorApi38129599": {
+      "Type": "AWS::ApiGatewayV2::Api",
+      "Properties": {
+        "CorsConfiguration": {
+          "AllowHeaders": [
+            "Authorization",
+            "Content-Type"
+          ],
+          "AllowMethods": [
+            "*"
+          ],
+          "AllowOrigins": [
+            "*"
+          ]
+        },
+        "Name": "Beta-BDK-ExpenseProcessor",
+        "ProtocolType": "HTTP"
+      }
+    },
+    "ExpenseProcessorApiDefaultStage7C6C5FB2": {
+      "Type": "AWS::ApiGatewayV2::Stage",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AutoDeploy": true,
+        "StageName": "$default"
+      }
+    },
+    "ExpenseProcessorApiGETexpensesApiIntegration98DF0714": {
+      "Type": "AWS::ApiGatewayV2::Integration",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "IntegrationType": "AWS_PROXY",
+        "IntegrationUri": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "PayloadFormatVersion": "2.0"
+      }
+    },
+    "ExpenseProcessorApiGETexpensesApiIntegrationPermissionCF85E625": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/expenses"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiGETexpensesDD93F982": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "GET /expenses",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiJwtAuthorizerCE2BCFFD": {
+      "Type": "AWS::ApiGatewayV2::Authorizer",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizerType": "JWT",
+        "IdentitySource": [
+          "$request.header.Authorization"
+        ],
+        "JwtConfiguration": {
+          "Audience": [
+            {
+              "Ref": "SsmParameterValueBetadatamgmtuserpoolclientidC96584B6F00A464EAD1953AFF4B05118Parameter"
+            },
+            {
+              "Ref": "SsmParameterValueBetadatamgmtmachineclientidC96584B6F00A464EAD1953AFF4B05118Parameter"
+            }
+          ],
+          "Issuer": {
+            "Fn::Join": [
+              "",
+              [
+                "https://cognito-idp.",
+                {
+                  "Ref": "AWS::Region"
+                },
+                ".amazonaws.com/",
+                {
+                  "Ref": "SsmParameterValueBetadatamgmtuserpoolidC96584B6F00A464EAD1953AFF4B05118Parameter"
+                }
+              ]
+            ]
+          }
+        },
+        "Name": "JwtAuthorizer"
+      }
+    },
+    "ExpenseProcessorApiGETexpensesdocumentIdApiIntegrationPermission603A17D0": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/expenses/{documentId}"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiGETexpensesdocumentId024B7435": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "GET /expenses/{documentId}",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensessubmitApiIntegrationPermissionD95B8C14": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/expenses/submit"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensessubmit7BEFCB18": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "POST /expenses/submit",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensesretryApiIntegrationPermission0C7DBBDD": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/expenses/retry"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensesretry99E0CED6": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "POST /expenses/retry",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensesskipApiIntegrationPermissionC5F83997": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/expenses/skip"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensesskip11671426": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "POST /expenses/skip",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensesapprovevendorApiIntegrationPermission7C54253D": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/expenses/approve-vendor"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensesapprovevendor70FCD105": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "POST /expenses/approve-vendor",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensessetaccountApiIntegrationPermissionADCBEEA3": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/expenses/set-account"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensessetaccount7FA49461": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "POST /expenses/set-account",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensesdocumentIdcorrectandsubmitApiIntegrationPermission8F083CCC": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/expenses/{documentId}/correct-and-submit"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensesdocumentIdcorrectandsubmitFA28650F": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "POST /expenses/{documentId}/correct-and-submit",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensesfromdocumentdocumentIdApiIntegrationPermission307EDD39": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/expenses/from-document/{documentId}"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPOSTexpensesfromdocumentdocumentId8D44ED0E": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "POST /expenses/from-document/{documentId}",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiGETrulesApiIntegrationPermission16D3E9A7": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/rules"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiGETrules07863B3A": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "GET /rules",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPUTrulesvendorNameApiIntegrationPermission388CE171": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/rules/{vendorName}"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiPUTrulesvendorNameD2E0F11C": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "PUT /rules/{vendorName}",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiDELETErulesvendorNameApiIntegrationPermissionE4B8661F": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/rules/{vendorName}"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiDELETErulesvendorNameCCFCD1A8": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "DELETE /rules/{vendorName}",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiGETqbovendorsApiIntegrationPermission1E5EEF1C": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/qbo/vendors"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiGETqbovendors79CD08FC": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "GET /qbo/vendors",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiGETqboaccountsApiIntegrationPermission39462F3E": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/qbo/accounts"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiGETqboaccounts36F07AAD": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "GET /qbo/accounts",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiGETstatsApiIntegrationPermissionB7CABEFE": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "ApiLambda91D2282D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ExpenseProcessorApi38129599"
+              },
+              "/*/*/stats"
+            ]
+          ]
+        }
+      }
+    },
+    "ExpenseProcessorApiGETstats345ACC20": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "ExpenseProcessorApi38129599"
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "ExpenseProcessorApiJwtAuthorizerCE2BCFFD"
+        },
+        "RouteKey": "GET /stats",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "ExpenseProcessorApiGETexpensesApiIntegration98DF0714"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ApiUrlParam8AD347B3": {
+      "Type": "AWS::SSM::Parameter",
+      "Properties": {
+        "Description": "BDK Expense Processor API URL (Beta)",
+        "Name": "/Beta/datamgmt-expense-processor/api-url",
+        "Type": "String",
+        "Value": {
+          "Fn::GetAtt": [
+            "ExpenseProcessorApi38129599",
+            "ApiEndpoint"
+          ]
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "ApiUrl": {
+      "Description": "BDK Expense Processor API URL",
+      "Value": {
+        "Fn::GetAtt": [
+          "ExpenseProcessorApi38129599",
+          "ApiEndpoint"
+        ]
+      }
+    }
+  },
+  "Rules": {
+    "CheckBootstrapVersion": {
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Not": [
+              {
+                "Fn::Contains": [
+                  [
+                    "1",
+                    "2",
+                    "3",
+                    "4",
+                    "5"
+                  ],
+                  {
+                    "Ref": "BootstrapVersion"
+                  }
+                ]
+              }
+            ]
+          },
+          "AssertDescription": "CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."
+        }
+      ]
+    }
+  }
+}

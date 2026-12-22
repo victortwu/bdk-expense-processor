@@ -19,6 +19,11 @@ export interface StageConfig {
   maxConcurrency?: number
   /** Receives before a message moves to the DLQ. Omit for 3 (Beta). */
   maxReceiveCount?: number
+  /**
+   * Create the CloudWatch alarms stack (ExpenseObservabilityStack, F6 / REQ-OBS-6) for this stage.
+   * Prod only: Beta keeps no alarms. Alarms have no action yet (no notification target chosen).
+   */
+  alarms?: boolean
 }
 
 export const stages: StageConfig[] = [
@@ -29,6 +34,7 @@ export const stages: StageConfig[] = [
     queueRetentionDays: SQS_MAX_RETENTION_DAYS,
     maxConcurrency: 3,
     maxReceiveCount: 6,
+    alarms: true,
     env: { account: '639914975031', region: 'us-west-2' },
   },
 ]
