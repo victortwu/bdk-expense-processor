@@ -14,7 +14,7 @@ export const HUMAN_ACTIONS = [
 ] as const
 export type HumanActionName = (typeof HUMAN_ACTIONS)[number]
 
-/** What a human booking can record: every outcome that means the human acted (not `refused`). */
+/** What a human booking can record: every outcome except `refused`, which records nothing. */
 export type HumanLedgerResult = Exclude<LedgerResult, 'refused'>
 
 export interface HumanAction {

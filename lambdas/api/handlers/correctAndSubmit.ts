@@ -178,9 +178,7 @@ export const correctAndSubmit: ApiHandler = async (event, ddb) => {
       'Expense corrected and submitted to QBO',
       expense.qboPurchaseId,
     )
-    if (outcome.kind !== 'refused') {
-      await recordHumanAction(ddb, TABLE_NAME, documentId, 'correct_and_submit', outcome.kind)
-    }
+    await recordHumanAction(ddb, TABLE_NAME, documentId, 'correct_and_submit', outcome.kind)
     return response
   } catch (err) {
     console.error('Error correcting and submitting expense:', err)

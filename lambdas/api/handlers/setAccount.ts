@@ -79,9 +79,7 @@ export const setAccount: ApiHandler = async (event, ddb) => {
       'Expense submitted to QBO',
       expense.qboPurchaseId,
     )
-    if (outcome.kind !== 'refused') {
-      await recordHumanAction(ddb, TABLE_NAME, documentId, 'set_account', outcome.kind)
-    }
+    await recordHumanAction(ddb, TABLE_NAME, documentId, 'set_account', outcome.kind)
     return response
   } catch (err) {
     console.error('Error submitting expense:', err)

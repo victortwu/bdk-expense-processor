@@ -53,9 +53,7 @@ export const bulkBook = async (
         )
         if (outcome.kind === 'submitted') results.push({ documentId, success: true })
         else fail(bookFailureMessage(outcome))
-        if (outcome.kind !== 'refused') {
-          await recordHumanAction(ddb, TABLE_NAME, documentId, verb, outcome.kind)
-        }
+        await recordHumanAction(ddb, TABLE_NAME, documentId, verb, outcome.kind)
       }
     } catch (err) {
       console.error(`Error processing expense ${documentId}:`, err)
