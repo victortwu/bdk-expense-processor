@@ -6,6 +6,8 @@ import { TABLE_NAME } from './constants'
 import { resolveVendor } from './vendors/resolveVendor'
 import { classifyVendor } from './vendors/classifyVendor'
 import { applyRules, getConfig, getVendorRule } from './rules/engine'
+import { emitMetrics } from '../shared/metrics/emitMetrics'
+import { decisionPoints, llmPoints } from '../shared/metrics/points'
 import { emitNotification } from './utils/emitNotification'
 import { DocumentProcessedDetail, RuleResult } from './types'
 import { classifyIntent } from './intent/classifyIntent'
@@ -52,6 +54,7 @@ export const handler: SQSHandler = async (event) => {
       (call: LlmCall): LlmTraceSink =>
       (t) => {
         trace.llm = { ...trace.llm, [call]: t }
+        emitMetrics('event-handler', llmPoints(call, t))
       }
     try {
       const eventBridgeEvent = JSON.parse(record.body)
@@ -328,7 +331,9 @@ export const handler: SQSHandler = async (event) => {
       // After the booking path, only when this run wrote the state, and never able to fail it.
       await safely('Observability write failed', async () => {
         const decision = toDecisionRecord(trace)
-        if (decision) await recordDecision(ddbClient, TABLE_NAME, decision)
+        if (!decision) return
+        emitMetrics('event-handler', decisionPoints(decision)) // before the write, so a failed write keeps them
+        await recordDecision(ddbClient, TABLE_NAME, decision)
       })
       logger.removeKeys(['documentId', 'tenantId'])
     }
