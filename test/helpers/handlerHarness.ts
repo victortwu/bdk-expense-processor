@@ -142,18 +142,19 @@ export const installFetch = () => {
   }) as unknown as typeof fetch
 }
 
-const pathOf = (url: string) => url.replace(/^https?:\/\/[^/]+/, '').split('?')[0]
+/** The URL without its query string. The host is not stripped: importing modules before this one can leave it as `undefined`. */
+const pathOf = (url: string) => url.split('?')[0]
 
 /** POSTs to the purchases collection only (a booking). Attachment POSTs are NOT bookings. */
 export const purchasePostCalls = () =>
-  fetchCalls.filter((c) => c.method === 'POST' && pathOf(c.url) === '/purchases')
+  fetchCalls.filter((c) => c.method === 'POST' && pathOf(c.url).endsWith('/purchases'))
 
 export const purchasePosts = () => purchasePostCalls().length
 
 /** POSTs to /purchases/{id}/attachments. */
 export const attachmentPosts = () =>
   fetchCalls.filter(
-    (c) => c.method === 'POST' && /^\/purchases\/[^/]+\/attachments$/.test(pathOf(c.url)),
+    (c) => c.method === 'POST' && /\/purchases\/[^/]+\/attachments$/.test(pathOf(c.url)),
   ).length
 
 // ── table + S3 ──
