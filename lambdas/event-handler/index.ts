@@ -50,6 +50,7 @@ export const handler: SQSHandler = async (event) => {
   for (const record of event.Records) {
     // Observability only (Epic F): never read by the booking path.
     const trace: DecisionTrace = { committed: false }
+    let threw = false
     const recordLlm =
       (call: LlmCall): LlmTraceSink =>
       (t) => {
@@ -321,6 +322,7 @@ export const handler: SQSHandler = async (event) => {
 
       logger.info('Record processed', { status: ruleResult.status })
     } catch (err) {
+      threw = true
       const error = err as Error
       logger.error('Expense record processing failed', {
         errorName: error.name,
@@ -329,12 +331,24 @@ export const handler: SQSHandler = async (event) => {
       throw err // Let SQS retry
     } finally {
       // After the booking path, only when this run wrote the state, and never able to fail it.
-      await safely('Observability write failed', async () => {
-        const decision = toDecisionRecord(trace)
-        if (!decision) return
-        emitMetrics('event-handler', decisionPoints(decision)) // before the write, so a failed write keeps them
-        await recordDecision(ddbClient, TABLE_NAME, decision)
+      let decision: ReturnType<typeof toDecisionRecord>
+      await safely('Observability write failed', () => {
+        decision = toDecisionRecord(trace)
       })
+      const record = decision
+      if (record) {
+        // Metrics first, so a failed write keeps them. A thrown run emits none: its redelivery counts.
+        if (!threw) {
+          try {
+            emitMetrics('event-handler', decisionPoints(record))
+          } catch {
+            // metrics never affect the record write
+          }
+        }
+        await safely('Observability write failed', () =>
+          recordDecision(ddbClient, TABLE_NAME, record),
+        )
+      }
       logger.removeKeys(['documentId', 'tenantId'])
     }
   }
