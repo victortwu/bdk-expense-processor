@@ -44,6 +44,8 @@ import {
   modelSays,
   bill,
   nonDecisionSequence,
+  installFetch,
+  RULE,
   fetchCalls,
   purchasePosts,
   obsFailureLogs,
@@ -62,6 +64,7 @@ import { setAccount } from '../../lambdas/api/handlers/setAccount'
 import { skipExpenses } from '../../lambdas/api/handlers/skipExpenses'
 import { submitExpenses } from '../../lambdas/api/handlers/submitExpenses'
 import { recordDecision } from '../../lambdas/shared/expense/decisionRecord'
+import { isHumanOverride } from '../../lambdas/shared/expense/overrides'
 
 installHarnessHooks()
 beforeEach(() => {
@@ -1029,6 +1032,48 @@ describe('F5 human: machine rewrites keep humanActions (flat SET of its own fiel
     const item = table.get(DOC_PK, 'decision')!
     expect(item.humanActions).toHaveLength(1)
     expect(item.decidedBy).toMatchObject({ action: 'hold' })
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+describe('F5 human: a human action BEFORE the machine decision on the record is not an override (#20)', () => {
+  it('real sequence: vendor_not_found -> approve_vendor -> reprocess -> auto booking => isHumanOverride is false', async () => {
+    // run 1: no vendor rule -> machine review / vendor_not_found
+    const table = boot([])
+    modelSays(bill())
+    await invoke()
+    const first = table.get(DOC_PK, 'decision')!
+    expect(first.decidedBy).toMatchObject({ action: 'review', reasonCode: 'vendor_not_found' })
+    expect(isHumanOverride(first)).toBe(false)
+
+    // human approves the vendor (a real handler call, QBO vendor create stubbed)
+    table.store.set(`${DOC_PK}|state`, {
+      ...state(DOC_ID, { status: 'needs_input', needsInputType: 'new_vendor' }),
+    })
+    mockVendorCreate()
+    expect(
+      (await approveVendor(evt({ documentId: DOC_ID, vendorName: 'Acme' }), ddb)).statusCode,
+    ).toBe(200)
+    const approved = table.get(DOC_PK, 'decision')!
+    expect(humanActionsOf(table).map((h) => h.action)).toEqual(['approve_vendor'])
+    // the machine record still says review, and the human acted after it
+    expect(isHumanOverride(approved)).toBe(false) // approve_vendor never overrides a review
+
+    // reprocess: the rule now exists, the machine books it
+    await new Promise((r) => setTimeout(r, 5)) // keep recordedAt strictly after the human `at`
+    table.store.set('RULE#franz-bakery|v0', RULE)
+    table.store.delete(`${DOC_PK}|state`)
+    installFetch()
+    modelSays(bill())
+    await invoke()
+
+    const second = table.get(DOC_PK, 'decision')!
+    expect(second.decidedBy).toMatchObject({ action: 'auto' })
+    expect(humanActionsOf(table).map((h) => h.action)).toEqual(['approve_vendor'])
+    expect(Date.parse(second.recordedAt as string)).toBeGreaterThan(
+      Date.parse(humanActionsOf(table)[0].at as string),
+    )
+    expect(isHumanOverride(second)).toBe(false)
   })
 })
 

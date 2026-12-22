@@ -264,3 +264,164 @@ describe('overrideRateByVendor', () => {
     expect(overrideRateByVendor(items).v.overridden).toBe(items.filter(isHumanOverride).length)
   })
 })
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Time ordering (#20 reviewer finding): a human action counts only if it is strictly LATER than the
+// machine decision now on the record (`Date.parse(action.at) > Date.parse(record.recordedAt)`).
+// recordedAt missing/unparseable -> every action counts (older items). Action `at` missing/unparseable
+// -> does not count when recordedAt is valid, counts when recordedAt is absent.
+const T0 = '2026-01-01T00:00:00.000Z'
+const T1 = '2026-01-01T00:00:10.000Z' // human action
+const T2 = '2026-01-01T00:00:20.000Z' // machine decision on the record
+const T3 = '2026-01-01T00:00:30.000Z' // human action after the machine decision
+const actAt = (action: string, at: unknown, ledgerResult?: string) => ({
+  action,
+  at,
+  ...(ledgerResult ? { ledgerResult } : {}),
+})
+const decidedAt = (
+  action: string,
+  recordedAt: unknown,
+  humanActions?: unknown,
+  vendorKey?: string,
+) => ({ ...decided(action, humanActions, vendorKey), recordedAt })
+
+describe('isHumanOverride: the human action must be later than the machine decision', () => {
+  it('approve_vendor BEFORE a machine auto decision (vendor_not_found -> approve -> reprocess -> auto) -> false', () => {
+    expect(isHumanOverride(decidedAt('auto', T2, [actAt('approve_vendor', T1)]))).toBe(false)
+  })
+
+  it('the same item with a human submit AFTER recordedAt -> true', () => {
+    expect(
+      isHumanOverride(
+        decidedAt('auto', T2, [actAt('approve_vendor', T1), actAt('submit', T3, 'submitted')]),
+      ),
+    ).toBe(true)
+  })
+
+  it.each(['review', 'hold'])(
+    'machine %s + submitted booking BEFORE recordedAt -> false',
+    (machine) => {
+      expect(
+        isHumanOverride(decidedAt(machine, T2, [actAt('correct_and_submit', T1, 'submitted')])),
+      ).toBe(false)
+    },
+  )
+
+  it('machine skip + human booking BEFORE recordedAt -> false (a later redelivery skip agrees)', () => {
+    expect(isHumanOverride(decidedAt('skip', T2, [actAt('submit', T1, 'submitted')]))).toBe(false)
+  })
+
+  it('human skip BEFORE a machine auto decision (skip, then redelivery books) -> false', () => {
+    expect(isHumanOverride(decidedAt('auto', T2, [actAt('skip', T1)]))).toBe(false)
+  })
+
+  it('equal timestamps do not count (strictly later)', () => {
+    expect(isHumanOverride(decidedAt('auto', T2, [actAt('submit', T2, 'submitted')]))).toBe(false)
+    expect(isHumanOverride(decidedAt('review', T2, [actAt('submit', T2, 'submitted')]))).toBe(false)
+  })
+
+  it('equal instants in different notations do not count; a later instant in another offset does', () => {
+    expect(
+      isHumanOverride(decidedAt('auto', '2026-01-01T01:00:00.000+01:00', [actAt('skip', T0)])),
+    ).toBe(false)
+    expect(
+      isHumanOverride(decidedAt('auto', T2, [actAt('skip', '2026-01-01T01:00:21.000+01:00')])),
+    ).toBe(true)
+  })
+
+  it('one millisecond later counts', () => {
+    expect(
+      isHumanOverride(decidedAt('auto', T2, [actAt('skip', '2026-01-01T00:00:20.001Z')])),
+    ).toBe(true)
+  })
+
+  it('recordedAt missing -> every action counts (older items, back-compat)', () => {
+    expect(isHumanOverride(decided('auto', [actAt('approve_vendor', T1)]))).toBe(true)
+    expect(isHumanOverride(decided('review', [actAt('submit', T1, 'submitted')]))).toBe(true)
+    expect(isHumanOverride(decidedAt('auto', undefined, [actAt('skip', T1)]))).toBe(true)
+  })
+
+  it.each([null, '', 'yesterday', 42, {}])(
+    'recordedAt unparseable (%p) -> every action counts',
+    (bad) => {
+      expect(isHumanOverride(decidedAt('auto', bad, [actAt('skip', T0)]))).toBe(true)
+      expect(isHumanOverride(decidedAt('review', bad, [actAt('submit', T0, 'submitted')]))).toBe(
+        true,
+      )
+    },
+  )
+
+  it.each([undefined, null, '', 'not-a-date', 12345, {}])(
+    'action `at` unparseable (%p) with a valid recordedAt -> does not count',
+    (badAt) => {
+      expect(isHumanOverride(decidedAt('auto', T2, [actAt('skip', badAt)]))).toBe(false)
+      expect(isHumanOverride(decidedAt('review', T2, [actAt('submit', badAt, 'submitted')]))).toBe(
+        false,
+      )
+    },
+  )
+
+  it('action `at` missing and recordedAt absent -> counts', () => {
+    expect(isHumanOverride(decided('auto', [{ action: 'skip' }]))).toBe(true)
+    expect(isHumanOverride(decided('auto', [actAt('skip', 'not-a-date')]))).toBe(true)
+  })
+
+  it('mixed list: one earlier and one later action -> true on the later one', () => {
+    expect(
+      isHumanOverride(decidedAt('auto', T2, [actAt('approve_vendor', T1), actAt('skip', T3)])),
+    ).toBe(true)
+    expect(
+      isHumanOverride(
+        decidedAt('review', T2, [
+          actAt('submit', T1, 'submitted'), // earlier, would count if time were ignored
+          actAt('retry', T3, 'failed'), // later, but did not submit
+        ]),
+      ),
+    ).toBe(false)
+    expect(
+      isHumanOverride(
+        decidedAt('review', T2, [actAt('retry', T1, 'failed'), actAt('retry', T3, 'submitted')]),
+      ),
+    ).toBe(true)
+  })
+
+  it('a later action that does not qualify under the machine rule is still ignored (existing semantics kept)', () => {
+    expect(isHumanOverride(decidedAt('skip', T2, [actAt('skip', T3)]))).toBe(false)
+    expect(isHumanOverride(decidedAt('review', T2, [actAt('skip', T3)]))).toBe(false)
+    expect(isHumanOverride(decidedAt('hold', T2, [actAt('approve_vendor', T3)]))).toBe(false)
+    expect(isHumanOverride(decidedAt('auto', T2, [actAt('delete_everything', T3)]))).toBe(false)
+  })
+
+  it('PINNED, definition under review: machine auto with a failed ledger + a LATER human skip counts as an override', () => {
+    const item = {
+      ...decidedAt('auto', T2, [actAt('skip', T3)]),
+      ledger: { result: 'failed', at: T2 },
+    }
+    expect(isHumanOverride(item)).toBe(true)
+  })
+
+  it("PINNED, definition under review: machine hold (auto_submit_off) + a LATER human submit ('submitted') counts as an override", () => {
+    const item = {
+      ...decidedAt('hold', T2, [actAt('submit', T3, 'submitted')]),
+      decidedBy: { stage: 'rules', action: 'hold', reasonCode: 'auto_submit_off' },
+    }
+    expect(isHumanOverride(item)).toBe(true)
+  })
+})
+
+describe('overrideRateByVendor: follows the time ordering', () => {
+  it('an approve_vendor before the auto decision is not an override; a later submit is', () => {
+    const items = [
+      decidedAt('auto', T2, [actAt('approve_vendor', T1)], 'acme'), // not overridden
+      decidedAt('auto', T2, [actAt('approve_vendor', T1), actAt('submit', T3)], 'acme'), // overridden
+      decidedAt('review', T2, [actAt('submit', T1, 'submitted')], 'acme'), // not (earlier)
+      decidedAt('review', T2, [actAt('submit', T3, 'submitted')], 'acme'), // overridden
+      decided('auto', [actAt('skip', T1)], 'acme'), // no recordedAt: counts
+      decidedAt('auto', T2, undefined, 'acme'),
+    ]
+    expect(overrideRateByVendor(items)).toEqual({
+      acme: { decided: 6, overridden: 3, rate: 0.5 },
+    })
+  })
+})
